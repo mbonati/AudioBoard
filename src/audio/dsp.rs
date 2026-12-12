@@ -362,6 +362,12 @@ impl Processor for Mixer {
             let mut st = *state;
             let mut peak = 0.0f32;
             let active: [bool; SENDS] = std::array::from_fn(|s| send_t[s] > 0.0 || st.send[s] > 1e-5);
+            let any_pre = (0..SENDS).any(|s| active[s] && pre[s]);
+            // The strip first (post-fader, and pre-fader if a send wants
+            // it), then each sum in a loop of its own: no branches per
+            // sample, and loops the compiler can vectorize.
+            let mut post = [[0.0f32; BLOCK]; 2];
+            let mut pre_fader = [[0.0f32; BLOCK]; 2];
             for i in 0..n {
                 st.trim += (trim_t - st.trim) * k;
                 st.on += (on_t - st.on) * k;
@@ -371,27 +377,36 @@ impl Processor for Mixer {
                 let (l, r) = (xl[i] * st.trim, xr[i] * st.trim);
                 // Stereo inputs: the pan acts as a balance control.
                 let (pl, pr) = (l * st.pan_l, r * st.pan_r);
-                let (yl, yr) = (pl * st.gain, pr * st.gain);
+                post[0][i] = pl * st.gain;
+                post[1][i] = pr * st.gain;
                 peak = peak.max((l * st.gain).abs()).max((r * st.gain).abs());
-                if let Some(d) = dest {
-                    outputs[d][0][i] += yl;
-                    outputs[d][1][i] += yr;
+                if any_pre {
+                    pre_fader[0][i] = pl * st.on;
+                    pre_fader[1][i] = pr * st.on;
                 }
-                for s in 0..SENDS {
-                    if !active[s] {
-                        continue;
+            }
+            if let Some(d) = dest {
+                for (o, y) in outputs[d].iter_mut().zip(&post) {
+                    for (a, b) in o[..n].iter_mut().zip(&y[..n]) {
+                        *a += *b;
                     }
-                    st.send[s] += (send_t[s] - st.send[s]) * k;
-                    let (sl, sr) = if pre[s] { (pl * st.on, pr * st.on) } else { (yl, yr) };
-                    sends[s][0][i] += sl * st.send[s];
-                    sends[s][1][i] += sr * st.send[s];
                 }
             }
             for s in 0..SENDS {
                 if !active[s] {
                     st.send[s] = 0.0;
+                    continue;
                 }
-                sending[s] |= active[s];
+                sending[s] = true;
+                let src = if pre[s] { &pre_fader } else { &post };
+                let mut g = st.send[s];
+                let [sl, sr] = &mut sends[s];
+                for i in 0..n {
+                    g += (send_t[s] - g) * k;
+                    sl[i] += src[0][i] * g;
+                    sr[i] += src[1][i] * g;
+                }
+                st.send[s] = g;
             }
             *state = st;
             p.ch_meter[c].fetch_max(peak);
@@ -484,15 +499,20 @@ fn bus_strip(
     };
     let (pan_lt, pan_rt) = balance(s.pan.get());
     let mut peak = [0.0f32; 2];
+    let mut y = [[0.0f32; BLOCK]; 2];
     for i in 0..n {
         st.gain += (gain_t - st.gain) * k;
         st.pan_l += (pan_lt - st.pan_l) * k;
         st.pan_r += (pan_rt - st.pan_r) * k;
-        let y = [x[0][i] * st.gain * st.pan_l, x[1][i] * st.gain * st.pan_r];
-        for c in 0..2 {
-            peak[c] = peak[c].max(y[c].abs());
-            if let Some(d) = dest {
-                outputs[d][c][i] += y[c];
+        y[0][i] = x[0][i] * st.gain * st.pan_l;
+        y[1][i] = x[1][i] * st.gain * st.pan_r;
+        peak[0] = peak[0].max(y[0][i].abs());
+        peak[1] = peak[1].max(y[1][i].abs());
+    }
+    if let Some(d) = dest {
+        for (o, y) in outputs[d].iter_mut().zip(&y) {
+            for (a, b) in o[..n].iter_mut().zip(&y[..n]) {
+                *a += *b;
             }
         }
     }
@@ -507,10 +527,25 @@ impl Processor for MixerBus {
         let p = &*self.params;
         let k = ctx.smooth;
         let hw_used = clear_hw(p, outputs, BUS_HW_PORT, n);
+        // The groups something is routed to (a channel or a return): the
+        // others are silent, and skipped.
+        let mut used = [false; GROUPS];
+        for to in p.route.iter().take(p.count()) {
+            if let Some(g) = route::group(to.load(r)) {
+                used[g] = true;
+            }
+        }
+        for ret in &p.returns {
+            if let Some(g) = route::group(ret.route.load(r)) {
+                used[g] = true;
+            }
+        }
         // Groups gather here first, then go on.
         let mut groups = [[[0.0f32; BLOCK]; 2]; GROUPS];
         for (g, sum) in groups.iter_mut().enumerate() {
-            if let Some(x) = inputs.get(BUS_GROUP_IN + g) {
+            if used[g]
+                && let Some(x) = inputs.get(BUS_GROUP_IN + g)
+            {
                 *sum = *x;
             }
         }
@@ -536,9 +571,7 @@ impl Processor for MixerBus {
             }
         }
         for (g, s) in p.groups.iter().enumerate() {
-            let fed = inputs.connected[BUS_GROUP_IN + g]
-                || p.returns.iter().any(|ret| route::group(ret.route.load(r)) == Some(g));
-            if !fed {
+            if !used[g] {
                 continue;
             }
             let dest = destination(p, s.route.load(r), 0, None, BUS_HW_PORT)

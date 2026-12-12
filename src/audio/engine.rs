@@ -1108,7 +1108,11 @@ impl Engine {
                 if channels == 1 {
                     frame[0] = T::from_sample(mono[i]);
                 } else {
-                    frame.fill(T::EQUILIBRIUM);
+                    // Only the other channels need silence: a per-frame fill
+                    // of all of them is a memset call per frame.
+                    if channels > 2 {
+                        frame.fill(T::EQUILIBRIUM);
+                    }
                     // Direct outputs: on their own pairs, or added to the
                     // main one.
                     let (mut l, mut r) = (l, r);
