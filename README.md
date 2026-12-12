@@ -493,7 +493,7 @@ music in the spirit of Alva Noto's live sets: sine tones and pings, clicks, data
 frozen grains, sub pulses, strict grids. Load a sound, cut it into up to 32 slices, give each its own pitch,
 stutter, crusher and grains, and let the animation play them in time, or play them from MIDI.
 
-- **Sources.** **LOAD** takes a WAV or AIFF file (8 to 32-bit integer or float, mono or stereo; more channels:
+- **Sources.** **LOAD** takes a WAV, AIFF or MP3 file (8 to 32-bit integer or float, mono or stereo; more channels:
   the first two), up to 30 s. The sample is kept **inside the project** (and the library), as 16-bit PCM, so a
   project carries its sounds; **EJECT** lets it go. With nothing loaded, Splitter still plays: eight built-in
   glitch **atoms** stand in, each a second long: **SINE** (880 Hz at pitch 0), **PING** (a sine dying in 200 ms),
@@ -586,6 +586,31 @@ inputs 3–4); **MONO** puts it on both sides. **GAIN** goes from −24 to +24 d
 side, with marks at −18 and −6 dBFS. Put one Audio In per source, each on its own inputs. The input device is
 chosen in **Settings** (see Audio settings) and opens only while an Audio In node is on the board. The first
 time, macOS asks for permission to use the microphone; until it's granted, the input is silent.
+
+**Stems**: a small multitrack player, in the spirit of a DAW's arrange window: up to eight tracks, each an
+audio file (WAV, AIFF or MP3, mono or stereo, any sample rate, up to 20 minutes), on one timeline, each in its own
+colour.
+
+- **Tracks.** **+ ADD** (or the empty row under the tracks) picks files, or drop WAV/AIFF/MP3 files on the node.
+  Each track has a header: its colour (click the swatch for the next one), name, what the file is, its tempo,
+  **M** and **S** (Alt/Option-click: **M** mutes or unmutes every track, **S** solos this track alone), a fader,
+  pan and a meter; × takes it away. Files are read in the background: a track shows "loading…" until its sound
+  is ready. Its region shows the waveform (two halves for a
+  stereo file) and drags along the timeline (on the beat with **SNAP**; Shift for free). The files are read
+  from where they are: the project keeps their paths, not the sound.
+- **Transport.** Back to the start, **PLAY / PAUSE**, **STOP** (back to the start, or to the cycle's), and
+  the position in bars and in time. With **SYNC** the board's Start plays the stems from the board's song
+  position and its Stop stops them; played by hand while the board runs, they join at the board's position,
+  so they stay on the beat. Without SYNC they run on their own. The audio is not time-stretched: stems recorded
+  at the board's tempo stay on its bars.
+- **Cycle.** Drag on the upper half of the ruler to draw a region; drag its edges or body to change it, click
+  it (or **CYCLE**) to loop it. Loops and every jump of the playhead are crossfaded, so they don't click. Click
+  or drag the ruler's lower half, or an empty lane, to move the playhead.
+- **Tempo detection.** When a file loads, its tempo and first beat are detected (onset strength,
+  autocorrelation, then a comb of beats fitted to the onsets). The header shows it; **→ TEMPO** sets the board's
+  tempo to the selected track's, **ALIGN** moves the track so its first beat falls on bar 1.
+- **View.** − + and **FIT** zoom; the strip at the bottom shows the whole timeline, drag it to scroll.
+  **FOLLOW** pages the view along with the playhead.
 
 **Nullpunkt**: an instrument for clicks, pulses and glitches, in the manner of Alva Noto. A tone to lay under it
 can come from an Oscillator or a Drone.
@@ -2136,7 +2161,7 @@ src/
 │   ├── au.rs       Audio Units (macOS): listing, pseudo-paths, parameter ranges, the Rust face of au_host.m
 │   ├── au_host.m   the Objective-C host over AUAudioUnit (built by build.rs): AUv3 out of process, AU in
 │   │               process, render and MIDI blocks, host clock, parameters, state, the editor window
-│   ├── sample.rs   audio files a module holds (Splitter's): WAV/AIFF decoding, kept in the project as 16-bit
+│   ├── sample.rs   audio files a module holds (Splitter's, Stems'): WAV/AIFF/MP3 decoding, kept in the project as 16-bit
 │   │               PCM in base64, handed to the audio thread without locking it
 │   ├── record.rs   recording the output: a lock-free tap on the audio thread, a writer thread, takes
 │   ├── export.rs   takes to WAV/AIFF (written here), FLAC/ALAC/AAC (afconvert), MP3 (ffmpeg or lame)

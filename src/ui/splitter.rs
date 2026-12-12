@@ -1,6 +1,6 @@
 //! Panel of Splitter, flat and graphic: line art with coloured outlines.
 //!
-//! Along the top, always there: the source (LOAD a WAV or AIFF, its name,
+//! Along the top, always there: the source (LOAD a WAV, AIFF or MP3, its name,
 //! length and rate, × to unload), CUT (an equal GRID of 4 to 32, at the
 //! TRANSIENTS with their SENS, at RANDOM), the display's ZOOM, DICE (the
 //! die, CHANCE, throws for the slices, the rhythms or both, and BACK) and
@@ -705,12 +705,12 @@ impl Panel<'_, '_> {
             "LOAD",
             false,
             self.accent,
-            "Load a sample: WAV or AIFF, up to 30 s, kept inside the project",
+            "Load a sample: WAV, AIFF or MP3, up to 30 s, kept inside the project",
         );
         if load.clicked() {
             let picked = rfd::FileDialog::new()
                 .set_title("Load a sample")
-                .add_filter("Audio", &["wav", "wave", "aif", "aiff", "aifc"])
+                .add_filter("Audio", &["wav", "wave", "aif", "aiff", "aifc", "mp3"])
                 .pick_file();
             if let Some(path) = picked {
                 match Sample::load(&path) {
@@ -1250,7 +1250,7 @@ impl Panel<'_, '_> {
         let empty = cols.is_empty();
         if empty {
             let msg = if source == 0 {
-                "LOAD a sample (WAV or AIFF) — or give this slice an atom: SINE, PING, CLICK…"
+                "LOAD a sample (WAV, AIFF or MP3) — or give this slice an atom: SINE, PING, CLICK…"
             } else {
                 ""
             };

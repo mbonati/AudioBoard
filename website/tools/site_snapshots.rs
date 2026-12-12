@@ -671,6 +671,120 @@ mod site_snap {
                 }
             });
         }
+        // Stems: five made-up stems of eight bars at 110 BPM, a cycle on
+        // bars 3 to 5, the bass muted, the drums selected.
+        if want("stems") {
+            use md::stems::{self as stm, data};
+            let mut s = scene(110.0);
+            let id = add(&mut s, ModuleKind::Stems, 0.0, 0.0);
+            let dir = std::env::temp_dir().join("audioboard-stems-shot");
+            std::fs::create_dir_all(&dir).unwrap();
+            let sr = 44_100usize;
+            let beat = 60.0 / 110.0;
+            let len = (beat * 32.0 * sr as f64) as usize;
+            let mut seed = 7u32;
+            let mut noise = move || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 9) as f32 / (1u32 << 23) as f32 * 2.0 - 1.0
+            };
+            let write = |name: &str, ch: &[Vec<f32>]| -> String {
+                let path = dir.join(name);
+                let n = ch[0].len();
+                let mut b = Vec::new();
+                let data_len = (n * ch.len() * 2) as u32;
+                b.extend_from_slice(b"RIFF");
+                b.extend_from_slice(&(36 + data_len).to_le_bytes());
+                b.extend_from_slice(b"WAVEfmt ");
+                b.extend_from_slice(&16u32.to_le_bytes());
+                b.extend_from_slice(&1u16.to_le_bytes());
+                b.extend_from_slice(&(ch.len() as u16).to_le_bytes());
+                b.extend_from_slice(&(sr as u32).to_le_bytes());
+                b.extend_from_slice(&((sr * ch.len() * 2) as u32).to_le_bytes());
+                b.extend_from_slice(&((ch.len() * 2) as u16).to_le_bytes());
+                b.extend_from_slice(&16u16.to_le_bytes());
+                b.extend_from_slice(b"data");
+                b.extend_from_slice(&data_len.to_le_bytes());
+                for i in 0..n {
+                    for c in ch {
+                        let v = (c[i].clamp(-1.0, 1.0) * 32767.0) as i16;
+                        b.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                std::fs::write(&path, b).unwrap();
+                path.to_string_lossy().into_owned()
+            };
+            let t = |i: usize| i as f32 / sr as f32;
+            let since = |i: usize, every: f64| (t(i) as f64 % every) as f32;
+            let tau = std::f32::consts::TAU;
+            // Drums: kick on the beat, hats on the eighths, a snare on 2 and 4.
+            let (mut dl, mut dr) = (vec![0.0; len], vec![0.0; len]);
+            for i in 0..len {
+                let k = since(i, beat);
+                let kick = (tau * 50.0 * k * (1.0 + 2.0 * (-k * 30.0).exp())).sin() * (-k * 9.0).exp() * 0.9;
+                let h = since(i, beat / 2.0);
+                let hat = noise() * (-h * 70.0).exp() * 0.25;
+                let sn = ((t(i) as f64 + beat) % (2.0 * beat)) as f32;
+                let snare = noise() * (-sn * 18.0).exp() * 0.5;
+                dl[i] = kick + hat * 0.6 + snare;
+                dr[i] = kick + hat + snare * 0.9;
+            }
+            let drums = write("Drums.wav", &[dl, dr]);
+            // Bass: a root walking each bar.
+            let roots = [55.0, 55.0, 65.4, 49.0, 55.0, 73.4, 65.4, 49.0];
+            let bass: Vec<f32> = (0..len)
+                .map(|i| {
+                    let bar = ((t(i) as f64 / (beat * 4.0)) as usize).min(7);
+                    let e = since(i, beat / 2.0);
+                    let f = roots[bar];
+                    ((tau * f * t(i)).sin() + 0.4 * (tau * 2.0 * f * t(i)).sin()) * (0.35 + 0.4 * (-e * 6.0).exp())
+                })
+                .collect();
+            let bass = write("Bass DI.wav", &[bass]);
+            // Keys: stabs on the off-beats, wide.
+            let (mut kl, mut kr) = (vec![0.0; len], vec![0.0; len]);
+            for i in 0..len {
+                let off = ((t(i) as f64 + beat / 2.0) % beat) as f32;
+                let env = (-off * 7.0).exp() * 0.35;
+                let c = [220.0, 277.2, 329.6].iter().map(|f| (tau * f * t(i)).sin()).sum::<f32>() / 3.0;
+                kl[i] = c * env;
+                kr[i] = c * env * (0.6 + 0.4 * (tau * 0.5 * t(i)).sin());
+            }
+            let keys = write("Keys.wav", &[kl, kr]);
+            // A vocal-ish line, four bars long, from bar 3.
+            let vlen = (beat * 16.0 * sr as f64) as usize;
+            let vox: Vec<f32> = (0..vlen)
+                .map(|i| {
+                    let phrase = since(i, beat * 2.0);
+                    let env = (phrase * 3.0).min(1.0) * (1.0 - phrase / (beat as f32 * 2.0)).max(0.0);
+                    let f = 330.0 + 30.0 * (tau * 5.0 * t(i)).sin();
+                    ((tau * f * t(i)).sin() * 0.5 + (tau * 2.0 * f * t(i)).sin() * 0.25 + noise() * 0.03) * env
+                })
+                .collect();
+            let vox = write("Lead Vox.wav", &[vox]);
+            // A pad swelling over two bars at a time.
+            let (mut pl, mut pr) = (vec![0.0; len], vec![0.0; len]);
+            for i in 0..len {
+                let sw = since(i, beat * 8.0) / (beat as f32 * 8.0);
+                let env = (sw * std::f32::consts::PI).sin() * 0.3;
+                pl[i] = ((tau * 110.0 * t(i)).sin() + (tau * 164.8 * t(i)).sin()) * env;
+                pr[i] = ((tau * 110.5 * t(i)).sin() + (tau * 165.6 * t(i)).sin()) * env;
+            }
+            let pad = write("Pad.wav", &[pl, pr]);
+            let p = module_params(&s.g, id);
+            let (added, errors) = stm::add_files(&p, &[drums, bass, keys, vox, pad]);
+            assert_eq!(added, 5, "{errors:?}");
+            // The files are read in the background.
+            while stm::loading(&p) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            stm::set(&p, 3, data::OFFSET, (beat * 8.0) as f32);
+            stm::set(&p, 1, data::MUTE, 1.0);
+            p.data[data::START].set((beat * 8.0) as f32);
+            p.data[data::END].set((beat * 16.0) as f32);
+            p.data[data::LOOP].set(1.0);
+            p.data[data::SELECTED].set(0.0);
+            node_shot("stems", 150, &mut s, id);
+        }
         // Orrery: every ring brought in, two of them turned; then CYCLE, a
         // polyrhythm of eight ring lengths under one hand, kept on a button.
         for (name, cycle) in [("orrery", false), ("orrery-cycle", true)] {

@@ -1,4 +1,5 @@
-//! Audio files a module holds (Splitter's sample): decoding WAV and AIFF,
+//! Audio files a module holds (Splitter's sample): decoding WAV, AIFF and
+//! MP3 (through Symphonia),
 //! keeping the sound with the project, and handing it to the audio thread.
 //!
 //! A [`Sample`] is decoded once on the UI thread, at most [`MAX_SECONDS`]
@@ -261,11 +262,111 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 /// A WAV or AIFF file's sound: PCM of 8 to 32 bits or floats, the first two
 /// channels of more.
 pub fn decode(bytes: &[u8], name: &str) -> Result<Sample, String> {
+    let pcm = decode_pcm(bytes)?;
+    Ok(Sample::new(name, pcm.rate, pcm.left, pcm.right))
+}
+
+/// A file's sound as it is, neither cut nor rounded (Stems plays whole
+/// songs from their files).
+pub struct Pcm {
+    pub rate: f32,
+    pub left: Vec<f32>,
+    /// Empty for a mono sound.
+    pub right: Vec<f32>,
+}
+
+/// A WAV, AIFF or MP3 file's sound, whole (see [`decode`]).
+pub fn decode_pcm(bytes: &[u8]) -> Result<Pcm, String> {
     match bytes.get(0..4) {
-        Some(b"RIFF") | Some(b"RF64") => decode_wav(bytes, name),
-        Some(b"FORM") => decode_aiff(bytes, name),
-        _ => Err("not a WAV or AIFF file".to_owned()),
+        Some(b"RIFF") | Some(b"RF64") => decode_wav(bytes),
+        Some(b"FORM") => decode_aiff(bytes),
+        _ if is_mp3(bytes) => decode_mp3(bytes),
+        _ => Err("not a WAV, AIFF or MP3 file".to_owned()),
     }
+}
+
+/// An MP3: an ID3v2 tag first, or an MPEG audio frame's sync word.
+fn is_mp3(b: &[u8]) -> bool {
+    b.starts_with(b"ID3") || (b.len() > 2 && b[0] == 0xFF && b[1] & 0xE0 == 0xE0)
+}
+
+/// An MP3's sound (through Symphonia): the first two channels, as floats.
+fn decode_mp3(bytes: &[u8]) -> Result<Pcm, String> {
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::errors::Error;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+
+    let source = std::io::Cursor::new(bytes.to_vec());
+    let mss = MediaSourceStream::new(Box::new(source), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| format!("not a readable MP3 ({e})"))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or("the file holds no audio track")?;
+    let id = track.id;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|c| c.audio())
+        .ok_or("the file holds no audio track")?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|e| format!("unsupported MP3 ({e})"))?;
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut rate = 0u32;
+    let mut interleaved: Vec<f32> = Vec::new();
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            // A damaged end: keep what was read.
+            Err(_) if !left.is_empty() => break,
+            Err(e) => return Err(format!("could not read the MP3 ({e})")),
+        };
+        if packet.track_id != id {
+            continue;
+        }
+        let buf = match decoder.decode(&packet) {
+            Ok(b) => b,
+            // A damaged frame: skip it.
+            Err(Error::DecodeError(_)) => continue,
+            Err(e) => return Err(format!("could not decode the MP3 ({e})")),
+        };
+        let channels = buf.spec().channels().count().max(1);
+        rate = buf.spec().rate();
+        interleaved.resize(buf.samples_interleaved(), 0.0);
+        buf.copy_to_slice_interleaved(&mut interleaved);
+        for frame in interleaved.chunks_exact(channels) {
+            left.push(frame[0]);
+            if channels > 1 {
+                right.push(frame[1]);
+            }
+        }
+    }
+    if left.is_empty() || rate == 0 {
+        return Err("the file holds no sound".to_owned());
+    }
+    let clean = |v: &mut Vec<f32>| {
+        for x in v.iter_mut() {
+            *x = if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 };
+        }
+    };
+    clean(&mut left);
+    clean(&mut right);
+    if right.len() != left.len() {
+        right.clear();
+    }
+    Ok(Pcm {
+        rate: rate as f32,
+        left,
+        right,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -374,7 +475,7 @@ fn u32_be(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn decode_wav(b: &[u8], name: &str) -> Result<Sample, String> {
+fn decode_wav(b: &[u8]) -> Result<Pcm, String> {
     if b.get(8..12) != Some(b"WAVE") {
         return Err("not a WAV file".to_owned());
     }
@@ -433,7 +534,11 @@ fn decode_wav(b: &[u8], name: &str) -> Result<Sample, String> {
     if left.is_empty() {
         return Err("the file holds no sound".to_owned());
     }
-    Ok(Sample::new(name, rate as f32, left, right))
+    Ok(Pcm {
+        rate: rate as f32,
+        left,
+        right,
+    })
 }
 
 /// An IEEE 754 80-bit extended number (AIFF's sample rate).
@@ -444,7 +549,7 @@ fn extended(b: &[u8]) -> f64 {
     if b[0] & 0x80 != 0 { -v } else { v }
 }
 
-fn decode_aiff(b: &[u8], name: &str) -> Result<Sample, String> {
+fn decode_aiff(b: &[u8]) -> Result<Pcm, String> {
     let aifc = match b.get(8..12) {
         Some(b"AIFF") => false,
         Some(b"AIFC") => true,
@@ -513,7 +618,11 @@ fn decode_aiff(b: &[u8], name: &str) -> Result<Sample, String> {
     if left.is_empty() {
         return Err("the file holds no sound".to_owned());
     }
-    Ok(Sample::new(name, rate as f32, left, right))
+    Ok(Pcm {
+        rate: rate as f32,
+        left,
+        right,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -522,22 +631,35 @@ fn decode_aiff(b: &[u8], name: &str) -> Result<Sample, String> {
 
 /// The sample a module holds, shared by its panel and its processor (see
 /// the module's documentation). Empty for modules that hold none.
-#[derive(Default)]
-pub struct SampleSlot {
-    current: Mutex<Option<Arc<Sample>>>,
+pub type SampleSlot = Slot<Sample>;
+
+/// Something a panel hands its processor without blocking the audio thread
+/// (a sample, Stems' tracks): see the module's documentation.
+pub struct Slot<T> {
+    current: Mutex<Option<Arc<T>>>,
     version: AtomicU32,
-    /// The sample the processor let go, to be freed on the UI thread.
-    retired: Mutex<Option<Arc<Sample>>>,
+    /// What the processor let go, to be freed on the UI thread.
+    retired: Mutex<Option<Arc<T>>>,
 }
 
-impl SampleSlot {
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self {
+            current: Mutex::new(None),
+            version: AtomicU32::new(0),
+            retired: Mutex::new(None),
+        }
+    }
+}
+
+impl<T> Slot<T> {
     /// The sample now (UI thread).
-    pub fn get(&self) -> Option<Arc<Sample>> {
+    pub fn get(&self) -> Option<Arc<T>> {
         self.current.lock().ok()?.clone()
     }
 
     /// Puts in a new sample, or none (UI thread).
-    pub fn set(&self, sample: Option<Arc<Sample>>) {
+    pub fn set(&self, sample: Option<Arc<T>>) {
         if let Ok(mut c) = self.current.lock() {
             *c = sample;
         }
@@ -560,7 +682,7 @@ impl SampleSlot {
     /// moved past `seen`. Never blocks: if the UI holds a lock, or has not
     /// yet freed the last sample let go, it tries again next time. True
     /// when `holding` changed.
-    pub fn fetch(&self, seen: &mut u32, holding: &mut Option<Arc<Sample>>) -> bool {
+    pub fn fetch(&self, seen: &mut u32, holding: &mut Option<Arc<T>>) -> bool {
         let version = self.version.load(Ordering::Acquire);
         if version == *seen {
             return false;

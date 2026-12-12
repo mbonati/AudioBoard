@@ -1344,6 +1344,11 @@ impl BoardUi {
                 .filter(|q| rect.contains(*q))
                 .unwrap_or(rect.center()),
         );
+        // Audio files are for a Stems node (it takes those dropped on it).
+        let dropped: Vec<_> = dropped
+            .into_iter()
+            .filter(|f| !super::stems::is_audio_path(f.path()))
+            .collect();
         for (k, file) in dropped.iter().enumerate() {
             let at = at + vec2(28.0, 28.0) * k as f32;
             let path = file.path();

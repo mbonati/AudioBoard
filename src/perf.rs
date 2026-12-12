@@ -967,3 +967,189 @@ fn perf_sibyl() {
         16,
     );
 }
+
+/// Stems with many long tracks: loading (decode, waveform, tempo), the audio
+/// thread (8 stereo tracks, resampled or not, cycling a short region so it
+/// crossfades all the time), how soon PLAY is heard, and the panel's frames.
+/// `STEMS_FILE` adds the time to read a file of yours.
+#[test]
+#[ignore]
+fn perf_stems() {
+    use crate::audio::modules::stems::{self as st, Clip, Lane, data};
+
+    let minutes = std::env::var("STEMS_MINUTES")
+        .ok()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(5.0f64);
+    let make = |rate: f32, seed: u32| -> Clip {
+        let n = (minutes * 60.0 * rate as f64) as usize;
+        let mut s = seed;
+        let mut l = Vec::with_capacity(n);
+        let mut r = Vec::with_capacity(n);
+        for i in 0..n {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = ((s >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.3;
+            let beat = ((i as f32 / rate) % 0.5 < 0.02) as u32 as f32 * 0.4;
+            l.push(x + beat);
+            r.push(-x + beat);
+        }
+        Clip::new(rate, l, r)
+    };
+
+    // Loading: waveform and tempo, on one track.
+    let clip = make(44_100.0, 1);
+    let (l, r) = (clip.left.clone(), clip.right.clone());
+    let t = Instant::now();
+    let clip = Clip::new(44_100.0, l.clone(), r.clone());
+    let all = t.elapsed();
+    let t = Instant::now();
+    let beat = st::tempo::detect(44_100.0, &l, &r);
+    eprintln!(
+        "load: {minutes} min stereo 44.1 kHz, waveform + tempo: {all:?} (of which tempo {:?}: {:?})",
+        t.elapsed(),
+        beat.map(|b| b.bpm)
+    );
+    let mb = clip.frames() as f64 * 2.0 * 4.0 / 1e6;
+    eprintln!("memory: {mb:.0} MB a track, {:.0} MB for 8", mb * 8.0);
+    if let Ok(path) = std::env::var("STEMS_FILE") {
+        let t = Instant::now();
+        let lane = Lane::open(&path);
+        let c = lane.clip.as_ref();
+        eprintln!(
+            "load {}: {:?} · {:?} s · {:?} BPM · {:?}",
+            lane.name,
+            t.elapsed(),
+            c.map(|c| c.seconds() as f32),
+            c.and_then(|c| c.beat).map(|b| (b.bpm, b.confidence)),
+            lane.error
+        );
+    }
+
+    for (rate, cycle) in [(48_000.0, false), (44_100.0, false), (44_100.0, true)] {
+        let clips: Vec<Arc<Clip>> = (0..8u32)
+            .map(|k| {
+                Arc::new(if k == 0 && rate == 44_100.0 {
+                    make(rate, 1)
+                } else {
+                    make(rate, k + 1)
+                })
+            })
+            .collect();
+        for tracks in [1usize, 4, 8] {
+            let (mut g, a, mut e) = setup();
+            let m = g.add_module(ModuleKind::Stems, pos2(0.0, 0.0), &a);
+            let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+            g.connect(port(m, 0), port(mix, 0), &a);
+            let Some(NodeKind::Module(node)) = g.node(m).map(|n| &n.kind) else {
+                unreachable!()
+            };
+            let p = node.params.clone();
+            let lanes: Vec<Lane> = clips[..tracks]
+                .iter()
+                .map(|c| Lane {
+                    clip: Some(c.clone()),
+                    loading: false,
+                    ..Lane::pending("t")
+                })
+                .collect();
+            p.lanes.set(Some(Arc::new(lanes)));
+            if cycle {
+                // Half a beat at 120: a crossfade every 0.25 s.
+                p.data[data::START].set(30.0);
+                p.data[data::END].set(30.25);
+                p.data[data::LOOP].set(1.0);
+            }
+            st::request(&p, st::ask::SEEK, 30.0);
+            st::request(&p, st::ask::PLAY, 0.0);
+            let share = load(&mut e, 4.0);
+            report(
+                &format!(
+                    "Stems {tracks} tracks @ {:.1} kHz{}",
+                    rate / 1000.0,
+                    if cycle { ", cycling 0.25 s" } else { "" }
+                ),
+                share,
+            );
+        }
+    }
+
+    // How soon PLAY is heard: frames rendered from the request until sound.
+    {
+        let (mut g, a, mut e) = setup();
+        let m = g.add_module(ModuleKind::Stems, pos2(0.0, 0.0), &a);
+        let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+        g.connect(port(m, 0), port(mix, 0), &a);
+        let Some(NodeKind::Module(node)) = g.node(m).map(|n| &n.kind) else {
+            unreachable!()
+        };
+        let p = node.params.clone();
+        let c = Arc::new(make(48_000.0, 3));
+        p.lanes.set(Some(Arc::new(vec![Lane {
+            clip: Some(c),
+            loading: false,
+            ..Lane::pending("t")
+        }])));
+        p.data[data::SYNC].set(0.0);
+        let mut buf = vec![0.0f32; 64 * 2];
+        for _ in 0..20 {
+            e.render(&mut buf, 2);
+        }
+        st::request(&p, st::ask::SEEK, 30.0);
+        st::request(&p, st::ask::PLAY, 0.0);
+        let mut frames = 0;
+        let mut heard = None;
+        let mut full = None;
+        while frames < SR as usize {
+            e.render(&mut buf, 2);
+            for (k, s) in buf.chunks(2).enumerate() {
+                let v = s[0].abs().max(s[1].abs());
+                if heard.is_none() && v > 1e-4 {
+                    heard = Some(frames + k);
+                }
+            }
+            frames += 64;
+            if heard.is_some()
+                && full.is_none()
+                && p.viz[st::viz::STATE].get() as usize == st::state::PLAYING
+            {
+                full = Some(frames);
+            }
+            if heard.is_some() && frames > 4096 {
+                break;
+            }
+        }
+        eprintln!(
+            "PLAY heard after {:?} frames rendered (64-frame buffers; the fade-in takes 4 ms)",
+            heard
+        );
+    }
+
+    // The panel: 8 long tracks, the whole timeline, then zoomed in.
+    for zoom in [0.0f32, 20.0] {
+        let (mut g, a, _e) = setup();
+        let m = g.add_module(ModuleKind::Stems, pos2(0.0, 0.0), &a);
+        let Some(NodeKind::Module(node)) = g.node(m).map(|n| &n.kind) else {
+            unreachable!()
+        };
+        let p = node.params.clone();
+        let clips: Vec<Lane> = (0..8u32)
+            .map(|k| Lane {
+                clip: Some(Arc::new(make(44_100.0, k + 1))),
+                loading: false,
+                ..Lane::pending(&format!("track {k}"))
+            })
+            .collect();
+        p.lanes.set(Some(Arc::new(clips)));
+        p.data[data::ZOOM].set(zoom);
+        p.data[data::SCROLL].set(60.0);
+        let (run, tess, vertices) = ui_frames(&mut g, &a, false);
+        eprintln!(
+            "UI Stems, 8 × {minutes} min, {}: build {run:>9.2?}  tessellate {tess:>9.2?}  {vertices:>6} vertices",
+            if zoom == 0.0 {
+                "whole timeline"
+            } else {
+                "20 s shown"
+            }
+        );
+    }
+}

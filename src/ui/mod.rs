@@ -33,6 +33,7 @@ pub mod settings;
 pub mod sibyl;
 pub mod song;
 pub mod splitter;
+pub mod stems;
 pub mod stormo;
 pub mod tape;
 pub mod tempo;

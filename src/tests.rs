@@ -340,8 +340,9 @@ fn every_module_stays_finite_across_settings() {
                 }
             }
         }
-        // Its sound comes from the interface (see audio_in_node_reaches_the_board).
-        if kind == ModuleKind::AudioIn {
+        // Its sound comes from the interface (see audio_in_node_reaches_the_board),
+        // or from the files it is given (Stems' own tests).
+        if matches!(kind, ModuleKind::AudioIn | ModuleKind::Stems) {
             continue;
         }
         // Back to defaults it still makes sound.
@@ -2438,7 +2439,7 @@ fn palette_categories_fold() {
         !shows(&texts, "Oscillator") && shows(&texts, "SOURCES"),
         "folded"
     );
-    assert!(shows(&texts, "14"), "a folded category shows its count");
+    assert!(shows(&texts, "15"), "a folded category shows its count");
     assert!(shows(&texts, "Reverb"), "the others stay open");
 
     // Searching opens what matches; clearing it folds it again.

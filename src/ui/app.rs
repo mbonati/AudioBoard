@@ -1554,6 +1554,13 @@ impl eframe::App for AudioBoardApp {
         self.file_shortcuts(ui, now);
         self.poll_midi(ui, now);
         self.song_tick(ui, now);
+        // A Stems panel asked for its track's tempo (→ TEMPO).
+        if let Some(bpm) =
+            ui.data_mut(|d| d.remove_temp::<f32>(egui::Id::unique(super::stems::TEMPO_REQUEST)))
+        {
+            let (lo, hi) = crate::audio::params::TEMPO_RANGE;
+            self.graph.tempo = bpm.clamp(lo, hi);
+        }
         self.shared.tempo.set(self.graph.tempo);
         for node in &mut self.graph.nodes {
             node.update_meters(dt);
