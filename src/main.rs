@@ -31,6 +31,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         APP_TITLE,
         options,
-        Box::new(|cc| Ok(Box::new(ui::app::AudioBoardApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(ui::launch::Launcher::new(cc)))),
     )
 }

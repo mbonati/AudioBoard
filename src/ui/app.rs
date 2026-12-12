@@ -14,6 +14,7 @@ use super::monitor::Monitor;
 use super::palette::{self, Palette, PluginEntry, Spawn};
 use super::plugin_node;
 use super::recent;
+use super::resources::Place;
 use super::song::{self as song_ui, SongPanel};
 use super::settings::{
     PluginCounts, PluginSettings, SettingsChange, SettingsContext, SettingsWindow, SyncSettings,
@@ -181,6 +182,8 @@ pub struct AudioBoardApp {
     limiting: (f32, f64),
     /// Cores, CPU and memory, for the status bar and its popover.
     resources: super::resources::Resources,
+    /// The figures came back from their window: the popover opens.
+    reopen_stats: bool,
     /// Recording the board, and exporting the take.
     recorder: Recorder,
     export: ExportWindow,
@@ -192,8 +195,9 @@ pub struct AudioBoardApp {
 }
 
 impl AudioBoardApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::apply(&cc.egui_ctx);
+    /// The app, its audio engine started: what the splash waits for (see
+    /// `launch`, which also sets the theme and fonts).
+    pub fn new(#[cfg(target_os = "macos")] window: Option<super::macos::NativeWindow>) -> Self {
         let shared = Arc::new(EngineShared::new());
         // The patch waits for Start.
         shared.running.store(false, Ordering::Relaxed);
@@ -269,8 +273,9 @@ impl AudioBoardApp {
             overloads: (0, f64::NEG_INFINITY),
             limiting: (0.0, f64::NEG_INFINITY),
             resources: Default::default(),
+            reopen_stats: false,
             #[cfg(target_os = "macos")]
-            window: super::macos::NativeWindow::new(cc),
+            window,
         }
     }
 
@@ -1547,13 +1552,68 @@ impl AudioBoardApp {
             sample_rate: self.audio.info.sample_rate,
             input: self.audio.info.input.is_some(),
         };
-        egui::Popup::from_response(&cores)
-            .id(stats)
-            .open_memory(toggle.then_some(egui::SetOpenCommand::Toggle))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .align(egui::RectAlign::TOP_END)
-            .gap(6.0)
-            .show(|ui| self.resources.show(ui, &self.shared, &figures));
+        let window = egui::ViewportId::from_hash_of("resource_stats_window");
+        let reopen = std::mem::take(&mut self.reopen_stats);
+        let mut closed = false;
+        let moved = if self.resources.detached {
+            // In a window of its own, always on top: a click on the status
+            // bar brings it forward.
+            if toggle {
+                ui.ctx().send_viewport_cmd_to(window, ViewportCommand::Focus);
+            }
+            let builder = egui::ViewportBuilder::default()
+                .with_title("AudioBoard · Resources")
+                .with_inner_size([480.0, 500.0])
+                .with_min_inner_size([420.0, 320.0])
+                .with_always_on_top();
+            let (resources, shared) = (&self.resources, &self.shared);
+            ui.ctx().show_viewport_immediate(window, builder, |ui, _| {
+                // Closed from its title bar: back in the status bar, unopened.
+                closed = ui.input(|i| i.viewport().close_requested());
+                let moved = CentralPanel::default()
+                    .frame(Frame::NONE.fill(theme::PANEL).inner_margin(Margin::same(12)))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .show(ui, |ui| resources.panel(ui, shared, &figures, Place::Window))
+                            .inner
+                    })
+                    .inner;
+                moved.or(closed.then_some(Place::Popover))
+            })
+        } else {
+            let open = if reopen {
+                Some(egui::SetOpenCommand::Bool(true))
+            } else {
+                toggle.then_some(egui::SetOpenCommand::Toggle)
+            };
+            egui::Popup::from_response(&cores)
+                .id(stats)
+                .open_memory(open)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .align(egui::RectAlign::TOP_END)
+                .gap(6.0)
+                .show(|ui| {
+                    let moved = self.resources.panel(ui, &self.shared, &figures, Place::Popover);
+                    if moved.is_some() {
+                        ui.close();
+                    }
+                    moved
+                })
+                .and_then(|r| r.inner)
+        };
+        match moved {
+            Some(Place::Window) => self.resources.detached = true,
+            Some(Place::Popover) => {
+                self.resources.detached = false;
+                // Back with the button (not closed): the popover opens.
+                self.reopen_stats = !closed;
+            }
+            None => {}
+        }
+        if self.resources.detached || egui::Popup::is_id_open(ui.ctx(), stats) {
+            // The figures move every quarter second.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
 
         // The output limiter, while it works.
         let reduction = self.shared.limiting.take();
@@ -1963,10 +2023,7 @@ fn file_menu(ui: &mut Ui, recent: &[PathBuf]) -> Option<FileCommand> {
 }
 
 fn logo(ui: &mut Ui) {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(crate::APP_TITLE.to_owned(), theme::strong(12.5), theme::TEXT);
-    let (rect, _) = ui.allocate_exact_size(vec2(26.0 + galley.size().x, 24.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::hover());
     let p = ui.painter();
     let icon = Rect::from_center_size(pos2(rect.left() + 9.0, rect.center().y), vec2(18.0, 18.0));
     p.rect_filled(icon, 4.0, theme::ACCENT);
@@ -1980,11 +2037,9 @@ fn logo(ui: &mut Ui) {
         0,
     );
     p.add(Shape::line(pts, Stroke::new(1.5, theme::INSET)));
-    p.galley(
-        pos2(icon.right() + 8.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        theme::TEXT,
-    );
+    ui.add_space(8.0);
+    // The name as the website sets it, and the version.
+    super::brand::wordmark(ui, 15.0).on_hover_text(crate::APP_TITLE);
 }
 
 fn vsep(ui: &mut Ui) {

@@ -6,6 +6,7 @@ use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSView, NSWindow};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// The app's NSWindow.
+#[derive(Clone)]
 pub struct NativeWindow(Retained<NSWindow>);
 
 impl NativeWindow {
@@ -24,6 +25,14 @@ impl NativeWindow {
     /// the (transparent) title bar, where a drag otherwise moves the window
     /// before the app sees it: controls that are dragged turn this off
     /// while the pointer is on them.
+    /// Shows or hides the window without hiding it from the window
+    /// server: a window with no alpha is still painted, so the app keeps
+    /// running while the splash is up (see `launch`).
+    pub fn set_shown(&self, shown: bool) {
+        self.0.setAlphaValue(if shown { 1.0 } else { 0.0 });
+        self.0.setIgnoresMouseEvents(!shown);
+    }
+
     pub fn set_movable(&self, movable: bool) {
         if self.0.isMovable() != movable {
             self.0.setMovable(movable);

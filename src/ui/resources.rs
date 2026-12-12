@@ -55,6 +55,25 @@ pub struct Resources {
     /// CPU time of the UI's frames (s), smoothed.
     frame: Option<f32>,
     history: VecDeque<Point>,
+    /// Shown in a window of its own, always on top, instead of the popover.
+    pub detached: bool,
+}
+
+/// Where the figures are shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Popover,
+    Window,
+}
+
+impl Place {
+    /// The other place, where the header's button moves the figures.
+    pub fn other(self) -> Self {
+        match self {
+            Place::Popover => Place::Window,
+            Place::Window => Place::Popover,
+        }
+    }
 }
 
 impl Resources {
@@ -112,6 +131,27 @@ impl Resources {
     }
 
     /// The popover: every figure, then the last half minute.
+    /// The figures under a header whose button moves them to the other
+    /// place; returns that place when it is pressed.
+    pub fn panel(&self, ui: &mut Ui, shared: &EngineShared, audio: &AudioFigures, place: Place) -> Option<Place> {
+        let moved = ui
+            .horizontal(|ui| {
+                ui.label(RichText::new("Resources").size(12.0).strong().color(theme::TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let tip = match place {
+                        Place::Popover => "Open in a window of its own, always on top",
+                        Place::Window => "Back into the status bar's popover",
+                    };
+                    dock_button(ui, place).on_hover_text(tip).clicked()
+                })
+                .inner
+            })
+            .inner;
+        ui.add_space(2.0);
+        self.show(ui, shared, audio);
+        moved.then_some(place.other())
+    }
+
     pub fn show(&self, ui: &mut Ui, shared: &EngineShared, audio: &AudioFigures) {
         ui.set_min_width(300.0);
         ui.spacing_mut().interact_size.y = 15.0;
@@ -312,6 +352,32 @@ impl Resources {
             }
         });
     }
+}
+
+/// A small square with an arrow: out of it to detach (popover), into it
+/// to attach again (window).
+fn dock_button(ui: &mut Ui, place: Place) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 18.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 4.0, theme::CONTROL);
+    }
+    let col = if resp.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+    let stroke = egui::Stroke::new(1.3, col);
+    let c = rect.center();
+    let frame = egui::Rect::from_center_size(c + vec2(-1.5, 1.5), vec2(9.0, 9.0));
+    p.rect_stroke(frame, 1.5, stroke, egui::StrokeKind::Middle);
+    let (from, to) = match place {
+        Place::Popover => (c + vec2(-1.0, 1.0), c + vec2(5.0, -5.0)),
+        Place::Window => (c + vec2(5.0, -5.0), c + vec2(-1.0, 1.0)),
+    };
+    p.line_segment([from, to], stroke);
+    // The head: two strokes back along the axes.
+    let back = from - to;
+    p.line_segment([to, to + vec2(back.x.signum() * 3.5, 0.0)], stroke);
+    p.line_segment([to, to + vec2(0.0, back.y.signum() * 3.5)], stroke);
+    resp
 }
 
 fn heading(ui: &mut Ui, text: &str) {

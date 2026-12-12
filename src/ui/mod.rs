@@ -2,6 +2,7 @@ pub mod aether;
 pub mod app;
 pub mod automa;
 pub mod board;
+pub mod brand;
 pub mod canvas;
 pub mod colloid;
 pub mod console;
@@ -11,6 +12,7 @@ pub mod frakture;
 pub mod groups;
 pub mod iris;
 pub mod larsen;
+pub mod launch;
 pub mod layout;
 pub mod looper;
 #[cfg(target_os = "macos")]
