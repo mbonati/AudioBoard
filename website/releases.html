@@ -75,6 +75,12 @@
         <li><strong><a href="nodes.html#node-metronome">Metronome</a></strong>, a new source. It follows the transport with an accented first beat and 1–4 subdivisions, in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own outputs for the headphones.</li>
         <li><strong>MIDI learn</strong> on every knob, fader and button, from MIDI LEARN in the toolbar, saved in the project.</li>
       </ul>
+      <h3>Performance</h3>
+      <ul>
+        <li><strong>Lighter engine.</strong> The output stage no longer clears the whole device frame for every sample. On stereo interfaces this fixed cost per buffer had made every patch heavier: the empty engine had grown about 4×, and is now below where it was before the new Mixer.</li>
+        <li><strong>Leaner Mixer.</strong> Groups with nothing routed to them are skipped, and the channel strip runs in straight loops the compiler can vectorize, with the same output. A Mixer costs what the old one did.</li>
+        <li>No latency added: sends, effects and returns play in the same pass, with no block of delay.</li>
+      </ul>
       <h3>Changes</h3>
       <ul>
         <li>The Mixer's send ports are now named SEND A–D (the old AUX is SEND A). Older projects open with their sends and levels as they were.</li>

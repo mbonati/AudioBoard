@@ -2509,6 +2509,15 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
   outputs for the headphones.
 - **MIDI learn** on every knob, fader and button, from the toolbar's MIDI LEARN button, saved in the project.
 
+**Performance**
+
+- **Lighter engine.** The output stage no longer clears the whole device frame for every sample. On stereo
+  interfaces this fixed cost per buffer had made every patch heavier: the empty engine had grown about 4×,
+  and is now below where it was before the new Mixer.
+- **Leaner Mixer.** Groups with nothing routed to them are skipped. The channel strip runs in straight
+  loops the compiler can vectorize, with the same output. A Mixer costs what the old one did.
+- No latency added: sends, effects and returns play in the same pass, with no block of delay.
+
 **Changes**
 
 - The Mixer's send ports are now named SEND A–D (the old AUX is SEND A). Projects made with earlier
