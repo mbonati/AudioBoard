@@ -8,6 +8,21 @@ It is designed especially for ambient sounds, drones, and organic and granular t
 The patch is shown on a free canvas or, at the press of V, as tracks in the spirit of Ableton Live, each
 track's chain of devices in a row (see Track view).
 
+**New in this version:**
+
+- **A mixer like a DAW's.** The [Mixer](#output) grows from 1 to 24 channels as you need them. Each channel has
+  trim, polarity, four FX sends (pre or post fader), and routing to the main mix, to one of four groups, or
+  straight to an output pair of its own on a multi-channel interface. There are FX returns, groups, a mono
+  master, and a **MixConsole** laid out like Cubase's or Logic's. It opens in a window, or docks under the
+  board with a tab per Mixer.
+- **[Stems](#sources)**, a multitrack player: up to eight audio files on one timeline, with tempo detection.
+  Its slices follow the song's scenes, so an arrangement plays Intro, Verse, Chorus with the song.
+- **Metronome**, in seven tones: send it to its own outputs to put the click in the headphones only.
+- **MIDI learn** on every knob, fader and button, saved with the project.
+- **Multi-channel interfaces**: up to 64 outputs and 32 inputs.
+
+See the [release notes](#release-notes) for everything in each version.
+
 ## Getting started
 
 Ready-made builds for macOS, Linux and Windows are on the
@@ -622,6 +637,19 @@ colour.
 - **View.** − + and **FIT** zoom; the strip at the bottom shows the whole timeline, drag it to scroll.
   **FOLLOW** pages the view along with the playhead.
 
+**Metronome**: a click that follows the board's transport, silent while it is stopped. The bar's first beat is
+accented (the **ACCENT** switch), and **SUBDIV** adds 2, 3 or 4 softer ticks per beat (**SUB LVL** sets their
+level).
+
+- **Tones**: CLICK, BEEP, WOOD (woodblock), BELL (cowbell), RIM, HAT and CLAVE.
+- **Knobs**: LEVEL, PITCH (±12 semitones), DECAY (shorter or longer ticks), and **BEATS**, the beats per bar
+  (1–16).
+- **Display**: a light for each beat of the bar, which flashes on its tick.
+
+To put the click in the headphones only, patch the Metronome into a Mixer channel and route that channel
+(its **TO** tag) to the headphones' output pair, such as "Out 3–4". It then leaves the main mix, and soloing
+other channels doesn't silence it. To hear it on the speakers as well, leave the channel on **Main**.
+
 **Nullpunkt**: an instrument for clicks, pulses and glitches, in the manner of Alva Noto. A tone to lay under it
 can come from an Oscillator or a Drone.
 
@@ -1022,6 +1050,26 @@ semitone knobs the distance from middle C, and the others the key's position. Th
 messages that arrive after mapping. **UNMAP** removes the mapping. Mappings are saved in the project and in
 library modules.
 
+**MIDI learn.** To bind a controller straight to a control, without a MIDI node, use **MIDI LEARN** in the
+toolbar:
+
+1. Turn on **MIDI LEARN**. Every control that MIDI can move gets an outline, and a banner explains the steps.
+2. Click a knob, fader or button. It pulses: "move a control…".
+3. Move a knob, fader or pad on your controller. That controller (its CC number and channel) is now bound to
+   the control.
+
+Bound controls are outlined in green and show their controller ("CC 74", or "CC 74 · 2" on channel 2). With a
+control armed, ⌫ removes its binding. **Esc**, or **MIDI LEARN** again, ends learning. The button shows how
+many bindings the project has.
+
+- **What can be learnt**: every node's knobs, faders and buttons, on the canvas and in a Mixer's MixConsole.
+  On a Mixer that means the channels' faders, pans, trims and sends A–D, the send masters, the FX returns'
+  and groups' levels and pans, and the master.
+- **How bindings behave**: a controller drives one control; binding it again moves it to the new one. A
+  control moves only with messages that arrive after binding, so it doesn't jump.
+- **Saving**: bindings are saved in the project file (by node and control name). Deleting a node drops its
+  bindings.
+
 ### MIDI sequences: Step Sequencer, MIDIcer, Automa, Colloid, Orrery, MIDI Looper, Arpeggiator, MIDI In
 
 Besides audio cables there are **MIDI cables**: square ports (audio ports are round) and dashed cables.
@@ -1406,29 +1454,83 @@ An example library, with an instrument, an effect and a MIDI generator, is in `p
 
 ### Output
 
-**Mixer (4 channels)**: for each channel a volume fader, pan (balance on stereo signals), an **AUX** send,
-Mute/Solo and a meter. Below the channels are a stereo master bus with **MUTE**, L/R meters and a clip
-indicator, and the AUX bus with its own level and meters.
+**Mixer**: a mixing desk in the manner of Cubase's MixConsole or Logic's mixer, with buses, FX sends and
+returns, groups, and direct outputs to the other channels of a multi-channel interface. It is drawn as a
+compact card on the canvas. **MIXCONSOLE** opens it in a window of its own, with one strip per channel.
 
-**Console (12 or 24 channels)**: the same mixer, larger, with two shapes chosen with its switches.
+- **Channels, 1 to 24.** A new Mixer has four channels. The **+** and **−** buttons (or **+ Channel** and
+  **− Channel** in the MixConsole) add and remove them, and the inputs follow. Removing channels takes away
+  only their own cables. Each channel has:
+  - **TRIM** (±24 dB) and **Ø** (polarity inverted);
+  - **pan** (a balance on stereo signals), **M** (mute) and **S** (solo);
+  - a fader with its meter;
+  - a name, typed in the MixConsole. Until you type one, it shows the source patched in.
+- **Four FX sends, A–D.** Every channel has a knob for each send. **PRE** takes the send before the channel's
+  fader, so it is a cue or headphone mix that doesn't follow the faders; otherwise it is taken after the fader
+  and pan. Mute silences both kinds. Each send has a master level and an output port on the mixer (**SEND A**
+  … **SEND D**). With **ALSO TO**, a send also goes straight to an output pair of the interface.
+- **Four FX returns.** The **RET A–D** inputs, below the channel inputs, take an effect's output back in, each
+  with its own level, pan, mute and routing. Return cables close a loop through the same mixer (SEND B → Reverb
+  → RET B), and that loop is allowed. A real feedback loop, such as the mixer's OUT into one of its own
+  channels, is still refused.
+- **Four groups.** A channel routed to a group is summed there first. The group has its own fader, pan, mute
+  and meters, and then goes to the main mix or to an output pair. Mute a group to mute the whole section.
+- **Routing (TO).** The tag on each channel, return and group says where it goes: **Main**, **Group 1–4**, or
+  an **output pair** of the interface ("Out 3–4", "Out 5–6"…). Only the pairs the device really has are
+  offered. A channel sent straight to an output pair leaves the main mix, and solo on other channels doesn't
+  silence it. That is the way to give a click or a cue mix its own outputs.
+- **Master.** **MUTE** silences the main mix (sends and direct outputs keep playing). **MONO** sums it to
+  mono. The row also holds the fader, the L/R meters and a clip light.
+
+**MixConsole.** The window shows every strip side by side, in sections: **CHANNELS**, **FX RETURNS**,
+**GROUPS**, **FX SENDS** and **MAIN**. Each strip has:
+
+- a coloured band;
+- the routing slot;
+- the four sends, each with **PRE**;
+- trim and Ø;
+- pan, M and S;
+- a long fader on a dB scale, with stereo meters and clip lights;
+- the level and peak readouts;
+- a coloured name plate: click a channel's name to type a new one.
+
+Every control there behaves as it does on the card: drag it, double-click to reset, and MIDI learn works in
+the window too. The mixer's settings, names included, are saved with the project.
+
+**Window or dock.** The MixConsole opens in a window of its own. **Dock** in its toolbar moves it into a panel
+under the board instead, in both the node view and the track view.
+
+- Each docked Mixer gets a **tab** with its name. The one docked last comes to the front; click a tab to
+  switch, its × closes that console, and **Close all** closes them all.
+- Drag the panel's top edge to make it taller or shorter. A short panel scrolls the strips up and down as
+  well as sideways.
+- **Undock** in the console's toolbar puts it back in a window.
+- **MIXCONSOLE** on a Mixer opens or closes its console where it was last: docked or in a window.
+
+**Console (12 or 24 channels)**: a larger mixer with two shapes, chosen with its switches.
 **H** (horizontal) lays the channel strips side by side, as on a mixing desk, with vertical faders; the
 inputs line the node's top edge and their cables drop in from above. **V** (vertical) stacks the strips as
 rows, with the inputs down the left edge. **12 / 24** sets the number of channels. Going back to 12 asks first
-if channels 13–24 have cables, since it unplugs them.
+if channels 13–24 have cables, since it unplugs them. Each channel has a volume fader, pan, an **AUX** send,
+Mute/Solo and a meter.
 
-**Outputs, AUX and MUTE.** Every mixer has two outputs on its right edge:
+**Outputs.** Every mixer has its outputs on its right edge:
 
 - **OUT** carries the master mix. While OUT is unpatched, the mixer feeds the audio device ("Main out").
   Patch OUT into another mixer to use it as a submix: it then reaches the device only through that cable,
   never twice.
-- **AUX** carries the sum of the channels' AUX sends. The sends are taken after each channel's fader, pan
-  and mute.
-- Master **MUTE** silences the main mix only: the AUX sends keep playing.
+- On the Console, **AUX** carries the sum of the channels' AUX sends. On the Mixer, **SEND A–D** carry the
+  four sends.
+- Master **MUTE** silences the main mix only: the sends keep playing.
 
-For example, a dry mix plus an effects layer: the tracks go into Mixer 1, which plays on the device. Turn up
-AUX on the tracks you want effected, patch Mixer 1's AUX into a Reverb (or a chain of effects), and the
-Reverb into a second mixer. That mixer also plays on the device, so you hear the clean tracks plus the
-effected layer, each with its own level. MUTE on Mixer 1 leaves only the effected layer.
+For example, a dry mix plus a reverb, all in one Mixer:
+
+1. Turn up send **A** on the channels you want effected.
+2. Patch **SEND A** into a Reverb, and the Reverb into **RET A**.
+3. The return's fader sets how much reverb you hear.
+
+For a click in the headphones, see Metronome. With a Console, patch its AUX into an effect, and the effect into
+a Mixer channel.
 
 ### Visual: Iris
 
@@ -1532,12 +1634,15 @@ Every change applies at once and is kept between launches.
 - **Output.**
   - **Device**: the system default (it follows the Mac's choice) or a specific interface. A device that is
     missing at launch falls back to the default.
-  - **Channels**: the pair the board plays on (1–2, 3–4…), for interfaces with more than two outputs.
+  - **Channels**: the pair the main mix plays on (1–2, 3–4…), for interfaces with more than two outputs. Up
+    to 64 outputs are used: a Mixer's channels, sends, returns and groups can each go to any other pair (see
+    Mixer), for a headphone mix, a click or separate outputs for an external desk.
   - **Sample rate**: the device's own, or 44.1 to 192 kHz where the device supports it. A new rate builds
     every node again for it. The patch stays as it is, and so do its settings and cables.
   - **Buffer size**: see below.
 - **Input**: off, the system default, or a specific device. It runs at the output's rate: a device that
-  can't is marked "other rate". While the window is open, a meter per input channel shows the levels.
+  can't is marked "other rate". While the window is open, a meter per input channel shows the levels. Up
+  to 32 input channels are read, and each Audio In node picks its own.
   - Input and output can be different devices. A buffer of cushion keeps them in step. If the two clocks
     drift apart, the input now and then skips ahead or refills, which may be heard as a tiny gap. The same
     interface for both (or an aggregate device) avoids it.
@@ -1565,6 +1670,11 @@ The status bar shows the audio buffer in samples and its latency ("512 smp · 10
 another size, as in a DAW. Larger buffers give heavy patches and plugins more headroom (fewer clicks) at
 the cost of latency; smaller ones respond faster. The choice is kept between launches; "Device default"
 uses the sound card's own size. Changing it keeps the patch playing.
+
+**Several cores.** Branches of the patch that don't depend on each other (two synths into a mixer, separate
+effect chains) are processed in parallel on the processor's cores. The status bar shows how many are working
+("3/6 cores"); click it for the resources popover, with the load per core and the heaviest nodes. It can also
+be detached as a window of its own.
 
 Next to it, **DSP** is the average load and **peak** the heaviest callback of the last seconds: near 100%
 the audio can't keep up. If that happens, a red **dropouts** counter appears for a while (it also counts
@@ -1631,6 +1741,8 @@ Gain staging follows a DAW's:
 | Settings (audio, MIDI, sync, plugins) | Cmd+, the sliders button in the toolbar, or the device name |
 | Record / stop recording | REC in the toolbar, or R; stopping opens the export (see Recording and export) |
 | Tempo | drag the BPM field, click it to type, TAP or T to tap it |
+| Bind a MIDI controller to a control | **MIDI LEARN** in the toolbar, click the control, move the controller; ⌫ removes, Esc ends (see MIDI learn) |
+| Open a Mixer's MixConsole | **MIXCONSOLE** on the Mixer; **Dock** / **Undock** in its toolbar moves it under the board (a tab per Mixer) or to a window |
 | Show / hide the oscilloscope and spectrum | panel button in the toolbar |
 
 The full list of shortcuts appears when hovering the **?** button in the toolbar.
@@ -1770,7 +1882,7 @@ the track view alike, so you change the board and keep it without leaving it.
 PLAY too), whether it is bypassed, and what makes its pattern: the Step Sequencer's steps, MIDIcer's faders,
 dice and settings, Automa's progression and LIFE's start, Colloid's CC lanes and seed, Orrery's rings,
 Nullpunkt's lanes, Pops 66's rhythm, pattern and mutes, Fjord's lanes, Vesper's layers, Aether's and Larsen's
-settings and Iris's picture; and for every Mixer and Console the faders, pans, AUX sends, mutes, solos and
+settings and Iris's picture; and for every Mixer and Console the faders, pans, sends, mutes, solos and
 masters. What isn't a pattern stays as it is: a MIDI Looper's recordings, Orrery's pattern buttons, Pops 66's
 user patterns, Fjord's bank, the size of a panel, and plugins (VST3, Audio Units), which keep their own state.
 A Stems node plays, in each scene, the slice of its timeline given to that scene (see Stems): an arrangement
@@ -2087,7 +2199,9 @@ src/
 │   │               plugins in one call), per-block MIDI events, global clock in beats, precomputed
 │   │               topological order, lookahead limiter, denormals flushed to zero
 │   ├── fastmath.rs fast sine, exp2, log2 and tanh for per-sample DSP (error < 1e-6), from the node SDK
-│   ├── dsp.rs      Oscillator and Mixer (any number of channels, main and AUX outputs)
+│   ├── dsp.rs      Oscillator and Mixer: the channel stage (trim, polarity, pan, sends, routing to main,
+│   │               groups or output pairs) and the bus stage (returns, groups, master), two engine
+│   │               nodes so that send → effect → return on one mixer is not a loop
 │   ├── modules/    audio_in, drone, random, granular, resonator, filter, equalizer (after Waves F6), delay, pingpong,
 │   │               reverb, midi_cc, midi_note, sequencer, arpeggiator, midi_in, midicer (after Vermona's
 │   │               meloDICER), iris (passes IN through, hands the panel the sound it listens to, the MIDI it
@@ -2203,6 +2317,8 @@ src/
 │   ├── nodes.rs    layout and drawing of the oscillator and mixer; NodeView, the card, knob cells and
 │   │               selectors from the UI Kit
 │   ├── console.rs  the Console's panel: horizontal (inputs on top) or vertical, 12 or 24 channels
+│   ├── mixer.rs    the Mixer's card and its MixConsole window (strips, sends, returns, groups, routing)
+│   ├── learn.rs    MIDI learn: outlines, arming, controller badges
 │   ├── modules.rs  common module panel and their displays (layout from the UI Kit's panel)
 │   ├── node_panel.rs a plugin node's display (its Panel, drawn with the UI Kit) and readout
 │   ├── frakture.rs the Frakture node's panel: HEXAGON, EFFECTS, MUTATE (the grain cloud) and MOTION pages
@@ -2363,6 +2479,75 @@ PERF_PROJECT=path/to/project.audioboard cargo test --release perf_project -- --i
 `perf_project_render` renders a project offline into a raw file (`PERF_RENDER_OUT`, `PERF_SECONDS`), to
 check that an optimization leaves what is heard as it was: the render is deterministic, plugins included, so
 two renders compare equal byte for byte.
+
+## Release notes
+
+Downloads for each version are on the [Releases page](https://github.com/mbonati/AudioBoard/releases).
+
+### Unreleased
+
+**Mixer**
+
+- **Channels.** Rebuilt in the manner of Cubase's and Logic's mixers. The number of channels is set as you go
+  (1–24) with the + and − buttons. Each channel has trim, polarity, pan, mute, solo and an editable name.
+- **Sends and returns.** Four FX sends (A–D), each pre or post fader, with send masters and output ports.
+  Four FX returns, so an effect can be patched send → effect → return on the same mixer.
+- **Groups and routing.** Four groups. Every channel, return and group is routed to the main mix, a group, or
+  an output pair of the interface. The master gained MONO.
+- **MixConsole.** DAW-style strips: dB-scaled faders, stereo meters with clip lights, level and peak
+  readouts, coloured name plates. It opens in a window of its own, or docks under the board, in the node
+  view and the track view, with a tab for each docked Mixer.
+- **Faster to read.** The canvas card was redrawn: channel rows with pan, the four send knobs, fader, meter
+  and route tag, then an FX section and the master row.
+
+**Audio, nodes and controls**
+
+- **Multi-channel interfaces.** Up to 64 outputs (32 pairs) and 32 inputs. Mixer channels, sends, returns
+  and groups can each play on their own outputs.
+- **Metronome**, a new source node. It follows the transport, accents the first beat, and plays 1–4
+  subdivisions in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own
+  outputs for the headphones.
+- **MIDI learn** on every knob, fader and button, from the toolbar's MIDI LEARN button, saved in the project.
+
+**Performance**
+
+- **Lighter engine.** The output stage no longer clears the whole device frame for every sample. On stereo
+  interfaces this fixed cost per buffer had made every patch heavier: the empty engine had grown about 4×,
+  and is now below where it was before the new Mixer.
+- **Leaner Mixer.** Groups with nothing routed to them are skipped. The channel strip runs in straight
+  loops the compiler can vectorize, with the same output. A Mixer costs what the old one did.
+- No latency added: sends, effects and returns play in the same pass, with no block of delay.
+
+**Changes**
+
+- The Mixer's send ports are now named SEND A–D (the old AUX is SEND A). Projects made with earlier
+  versions open with their sends and levels as they were.
+
+### v0.1.4 (2026-12-12)
+
+- **Stems**, a multitrack player: up to eight WAV/AIFF/MP3 tracks on one timeline, each with mute, solo,
+  fader, pan and meter. It has a transport synced to the board, cycle regions, tempo detection with
+  → TEMPO and ALIGN, and scene slices that follow Song Mode.
+- **Quartz**, an eight-voice, four-operator FM synthesizer after the Yamaha TX81Z, with eight waveforms.
+- **Stormo**, a swarm synthesizer: every note a swarm of moving signal paths.
+- **Multicore engine.** Independent branches of the patch run in parallel on the processor's cores. A cores
+  indicator in the status bar opens a resources popover, which can be detached as a window.
+- **Look.** A splash screen, the Chillax wordmark, and the version in the title bar.
+
+### v0.1.2 (2026-11-22)
+
+- **Song Mode.** Scenes of the board (every node's settings, patterns and mixer levels) played in order as
+  steps of a song, each on its bar, with its own tempo and key.
+
+### v0.1.1 (2026-11-21)
+
+- **Ready-made builds.** The first ones, for macOS (universal), Linux and Windows, made by the release
+  workflow.
+- **Track view.** The patch shown as tracks, in the spirit of Ableton Live (V).
+- **Sibyl**, a sixteen-voice analog polysynth.
+- **Node plugins.** The node SDK and UI Kit, plus VST3 and Audio Unit hosting.
+- **Iris**, the visuals node.
+- **New nodes.** Fjord, Orrery and the Euclidean MIDI nodes with patterns, Colloid, Vesper and more.
 
 ## Releases
 

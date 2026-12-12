@@ -390,6 +390,14 @@ fn block_geometry(graph: &Graph, pos: &HashMap<NodeId, Pos2>, block: &Block) -> 
 }
 
 /// Lays out `blocks`, moving their nodes in `pos`.
+fn is_mixer_return(graph: &Graph, to: PortRef) -> bool {
+    to.port >= crate::graph::RETURN_PORT
+        && matches!(
+            graph.node(to.node).map(|n| &n.kind),
+            Some(crate::graph::NodeKind::Mixer(m)) if m.console.is_none()
+        )
+}
+
 fn arrange_blocks(graph: &Graph, blocks: &[Block], pos: &mut HashMap<NodeId, Pos2>) {
     let geometry: Vec<Geometry> = blocks
         .iter()
@@ -404,6 +412,9 @@ fn arrange_blocks(graph: &Graph, blocks: &[Block], pos: &mut HashMap<NodeId, Pos
     let links: Vec<Link> = graph
         .cables
         .iter()
+        // An FX return closes a loop through its mixer (send → effect →
+        // return): left out, the effect sits after the mixer, not around it.
+        .filter(|c| !is_mixer_return(graph, c.to))
         .filter_map(|c| {
             let &(from, from_dy) = owner.get(&(c.from, true))?;
             let &(to, to_dy) = owner.get(&(c.to, false))?;

@@ -15,7 +15,8 @@ use crate::audio::engine::NodeId;
 use crate::audio::midi::note_hz;
 use crate::audio::modules::{
     ModuleDef, ModuleKind, ModuleParams, aether, arpeggiator, audio_in, automa, colloid, delay,
-    drone, equalizer, filter, fjord, frakture, granular, iris, larsen, looper, magma, midi_cc,
+    drone, equalizer, filter, fjord, frakture, granular, iris, larsen, looper, magma, metronome,
+    midi_cc,
     midi_in, midi_note, midicer, nullpunkt, orrery, pingpong, pops, prism, random, resonator,
     quartz, reverb, sequencer, sibyl, splitter, steps, stems, stormo, tape, vesper,
 };
@@ -451,6 +452,7 @@ pub fn draw(
     };
     match kind {
         ModuleKind::Drone => drone_display(&screen, p),
+        ModuleKind::Metronome => metronome_display(&screen, p),
         ModuleKind::AudioIn => audio_in_display(&screen, p),
         ModuleKind::Random | ModuleKind::MidiCc | ModuleKind::MidiNote => trace_display(&screen, m),
         ModuleKind::Granular => granular_display(&screen, p),
@@ -643,6 +645,14 @@ fn readout(kind: ModuleKind, p: &ModuleParams, tempo: f32) -> (String, String) {
     let mode = mode_name(kind, p.mode());
     match kind {
         ModuleKind::Ext(e) => super::node_panel::readout(p, e),
+        ModuleKind::Metronome => {
+            let (beats, subdiv) = metronome::meter(p);
+            let per = ["", "", " · 8ths", " · triplets", " · 16ths"][subdiv];
+            (
+                format!("{beats}/4 · {:.0} BPM", tempo),
+                format!("{}{per}", mode.to_lowercase()),
+            )
+        }
         ModuleKind::MidiCc => {
             let (channel, number) = midi_cc::address(p);
             let learning = p.toggled();
@@ -917,6 +927,39 @@ impl Screen<'_> {
 }
 
 /// Chord view: each voice's fundamental, with harmonics as TONE opens.
+/// Metronome: a light per beat of the bar, the current one lit (the first
+/// accented), flashing with each click.
+fn metronome_display(s: &Screen, p: &ModuleParams) {
+    let (beats, _) = metronome::meter(p);
+    let r = s.rect;
+    let z = s.z;
+    let beat = p.viz[metronome::viz::BEAT].get() as usize;
+    let flash = p.viz[metronome::viz::FLASH].get().clamp(0.0, 1.0);
+    let gap = 4.0 * z;
+    let w = ((r.width() - gap * (beats as f32 - 1.0)) / beats as f32).min(28.0 * z);
+    let total = w * beats as f32 + gap * (beats as f32 - 1.0);
+    let x0 = r.center().x - total * 0.5;
+    for b in 0..beats {
+        let cell = Rect::from_min_size(
+            Pos2::new(x0 + (w + gap) * b as f32, r.center().y - 8.0 * z),
+            Vec2::new(w, 16.0 * z),
+        );
+        let accent = b == 0 && p.toggled();
+        let on = b == beat;
+        let base = if accent {
+            alpha(s.accent, 0.35)
+        } else {
+            alpha(s.accent, 0.12)
+        };
+        let lit = if on {
+            theme::mix(base, s.accent, 0.35 + 0.65 * flash)
+        } else {
+            base
+        };
+        s.p.rect_filled(cell, 3.0 * z, lit);
+    }
+}
+
 fn drone_display(s: &Screen, p: &ModuleParams) {
     let chord = drone::CHORDS[p.mode().min(drone::CHORDS.len() - 1)].1;
     let pitch = p.get(drone::PITCH);

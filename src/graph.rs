@@ -12,15 +12,15 @@ use std::time::{Duration, Instant};
 use egui::{Color32, Pos2, Vec2, vec2};
 
 use crate::audio::AudioHandle;
-use crate::audio::dsp::{Mixer, Oscillator};
+use crate::audio::dsp::{self, Mixer, MixerBus, Oscillator};
 use crate::audio::engine::{
     Command, MAX_INPUTS, NodeId, Slot, TopoEntry, Topology, audio_idle, wait_audio_idle,
 };
 use crate::audio::midi::{MidiState, note_hz};
 use crate::audio::modules::{ModuleKind, ModuleParams, midi_cc, midi_note, random};
 use crate::audio::params::{
-    AtomicF32, CONSOLE_CHANNELS, DEFAULT_TEMPO, MIXER_CHANNELS, MixerParams, OSC_PARAMS, OscParams,
-    ParamSpec, Unit, osc,
+    AtomicF32, CONSOLE_CHANNELS, DEFAULT_TEMPO, GROUPS, MIXER_CHANNELS, MIXER_MAX_CHANNELS,
+    MixerParams, OSC_PARAMS, OscParams, ParamSpec, RETURNS, SENDS, Unit, osc,
 };
 use crate::audio::plugin::{
     self, Control, Format, Instance, LoadedAny, PluginMeta, PluginParam, PluginProcessor,
@@ -83,6 +83,7 @@ impl NodeType {
                 NodeType::Module(ModuleKind::Splitter),
                 NodeType::Module(ModuleKind::Stems),
                 NodeType::Module(ModuleKind::Nullpunkt),
+                NodeType::Module(ModuleKind::Metronome),
                 NodeType::Module(ModuleKind::AudioIn),
             ],
         ),
@@ -139,7 +140,7 @@ impl NodeType {
     pub fn hint(self) -> &'static str {
         match self {
             NodeType::Osc => "sine · saw · pulse",
-            NodeType::Mixer => "4 channels · aux",
+            NodeType::Mixer => "channels · sends · groups · outs",
             NodeType::Console => "12 or 24 channels · aux",
             NodeType::Module(k) => k.def().hint,
             NodeType::Plugin => "",
@@ -158,12 +159,50 @@ pub struct OscNode {
 
 pub struct MixerNode {
     pub params: Arc<MixerParams>,
+    /// The engine id of the mixer's bus stage (groups, FX returns, the
+    /// main mix; see `dsp::MixerBus`). The node's own id is its channel
+    /// stage.
+    pub bus: NodeId,
     pub channels: Vec<MeterState>,
     pub master: [MeterState; 2],
-    pub aux: [MeterState; 2],
-    /// The Console's shape (None: the 4-channel Mixer).
+    /// Send A (the AUX output) to D.
+    pub sends: [[MeterState; 2]; SENDS],
+    pub groups: [[MeterState; 2]; GROUPS],
+    pub returns: [[MeterState; 2]; RETURNS],
+    /// Names given to the channels (empty: the source's name).
+    pub names: Vec<String>,
+    /// The MixConsole window is open.
+    pub window: bool,
+    /// The MixConsole sits in the dock under the board (a tab of its own)
+    /// rather than in a window.
+    pub docked: bool,
+    /// The Console's shape (None: the Mixer).
     pub console: Option<Console>,
 }
+
+impl MixerNode {
+    /// Channel `ch`'s own name, if it was given one.
+    pub fn name(&self, ch: usize) -> Option<&str> {
+        self.names
+            .get(ch)
+            .map(String::as_str)
+            .filter(|n| !n.trim().is_empty())
+    }
+}
+
+/// The Mixer's inputs: its channels' ports come first (up to
+/// [`MIXER_MAX_CHANNELS`], those in use), then the FX returns from
+/// [`RETURN_PORT`].
+pub const RETURN_PORT: usize = MIXER_MAX_CHANNELS;
+
+/// The Mixer's outputs: the main mix, then sends A–D.
+const MIXER_OUTPUTS: [&str; 1 + SENDS] = ["OUT", "SEND A", "SEND B", "SEND C", "SEND D"];
+
+/// Its input names: channels, then returns.
+const MIXER_INPUTS: [&str; MIXER_MAX_CHANNELS + RETURNS] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17",
+    "18", "19", "20", "21", "22", "23", "24", "RET A", "RET B", "RET C", "RET D",
+];
 
 /// How a Console shows itself: 12 or 24 channels, and which way its strips
 /// run.
@@ -203,6 +242,37 @@ pub enum ParamRef {
     AuxMaster,
     /// A VST3 parameter id.
     Plugin(u32),
+    /// A Mixer channel's send B–D (`send`, 1..3; A is [`ParamRef::Aux`]).
+    Send(u8, usize),
+    /// Send B–D's master level.
+    SendMaster(u8),
+    /// A Mixer channel's input trim.
+    Trim(usize),
+    /// An FX return's level and pan.
+    Return(usize),
+    ReturnPan(usize),
+    /// A group's level and pan.
+    Group(usize),
+    GroupPan(usize),
+}
+
+/// A MIDI controller bound to a control by MIDI learn: CC `cc` on
+/// `channel` (1–16, as received) moves it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MidiBinding {
+    pub channel: u8,
+    pub cc: u8,
+    pub target: Target,
+}
+
+/// MIDI learn, while it is on.
+#[derive(Default)]
+pub struct Learn {
+    /// Clicking a control arms it.
+    pub on: bool,
+    /// The control waiting for a controller to move, and the controller
+    /// count when it was armed (filled in on the next MIDI poll).
+    pub armed: Option<(Target, Option<u32>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -617,6 +687,8 @@ impl Node {
             crate::ui::modules::size_of(&m.params)
         } else if let Some(c) = self.console() {
             crate::ui::console::size(c)
+        } else if let NodeKind::Mixer(m) = &self.kind {
+            nodes::mixer_size(m.params.count())
         } else {
             nodes::type_size(self.kind.node_type())
         }
@@ -625,9 +697,10 @@ impl Node {
     pub fn inputs(&self) -> &'static [&'static str] {
         match &self.kind {
             NodeKind::Osc(_) => &["FM", "AM"],
-            NodeKind::Mixer(m) => {
-                &CHANNEL_NAMES[..m.console.map_or(MIXER_CHANNELS, |c| c.channels)]
-            }
+            NodeKind::Mixer(m) => match m.console {
+                Some(c) => &CHANNEL_NAMES[..c.channels],
+                None => &MIXER_INPUTS,
+            },
             NodeKind::Module(m) => m.params.kind.def().inputs,
             NodeKind::Plugin(p) if p.meta.inputs > 0 => &["IN"],
             NodeKind::Plugin(_) => &[],
@@ -637,7 +710,8 @@ impl Node {
     pub fn outputs(&self) -> &'static [&'static str] {
         match &self.kind {
             NodeKind::Osc(_) => &["OUT"],
-            NodeKind::Mixer(_) => &["OUT", "AUX"],
+            NodeKind::Mixer(m) if m.console.is_some() => &["OUT", "AUX"],
+            NodeKind::Mixer(_) => &MIXER_OUTPUTS,
             NodeKind::Module(m) => m.params.kind.def().outputs,
             NodeKind::Plugin(_) => &["OUT"],
         }
@@ -676,6 +750,14 @@ impl Node {
 
     /// Every input port: the audio ones, then MIDI ([`MIDI_PORT`]).
     pub fn input_ports(&self) -> Vec<usize> {
+        if let NodeKind::Mixer(m) = &self.kind
+            && m.console.is_none()
+        {
+            // The channels in use, then the returns.
+            return (0..m.params.count())
+                .chain(RETURN_PORT..RETURN_PORT + RETURNS)
+                .collect();
+        }
         (0..self.inputs().len())
             .chain(self.midi_in().then_some(MIDI_PORT))
             .collect()
@@ -716,6 +798,8 @@ impl Node {
                 nodes::collapsed_port(row, false)
             } else if let Some(c) = self.console() {
                 crate::ui::console::input_offset(c, row)
+            } else if let NodeKind::Mixer(m) = &self.kind {
+                nodes::mixer_input_offset(m.params.count(), row)
             } else {
                 nodes::input_offset(self.kind.node_type(), row)
             }
@@ -728,9 +812,10 @@ impl Node {
                 nodes::collapsed_port(row, true)
             } else {
                 // On the right edge, wherever it is now.
-                let offset = match self.console() {
-                    Some(c) => crate::ui::console::output_offset(c, row),
-                    None => nodes::output_offset(self.kind.node_type(), row),
+                let offset = match (&self.kind, self.console()) {
+                    (_, Some(c)) => crate::ui::console::output_offset(c, row),
+                    (NodeKind::Mixer(m), None) => nodes::mixer_output_offset(m.params.count(), row),
+                    _ => nodes::output_offset(self.kind.node_type(), row),
                 };
                 vec2(self.size().x, offset.y)
             }
@@ -754,6 +839,29 @@ impl Node {
             }
             (NodeKind::Mixer(_), ParamRef::Master) => Some("MASTER".to_owned()),
             (NodeKind::Mixer(_), ParamRef::AuxMaster) => Some("AUX".to_owned()),
+            (NodeKind::Mixer(m), ParamRef::Send(s, ch))
+                if (1..SENDS as u8).contains(&s) && ch < m.params.channels() =>
+            {
+                Some(format!("SEND {} {}", send_letter(s as usize), ch + 1))
+            }
+            (NodeKind::Mixer(_), ParamRef::SendMaster(s)) if (1..SENDS as u8).contains(&s) => {
+                Some(format!("SEND {}", send_letter(s as usize)))
+            }
+            (NodeKind::Mixer(m), ParamRef::Trim(ch)) if ch < m.params.channels() => {
+                Some(format!("TRIM {}", ch + 1))
+            }
+            (NodeKind::Mixer(_), ParamRef::Return(i)) if i < RETURNS => {
+                Some(format!("RETURN {}", send_letter(i)))
+            }
+            (NodeKind::Mixer(_), ParamRef::ReturnPan(i)) if i < RETURNS => {
+                Some(format!("RETURN {} PAN", send_letter(i)))
+            }
+            (NodeKind::Mixer(_), ParamRef::Group(i)) if i < GROUPS => {
+                Some(format!("GROUP {}", i + 1))
+            }
+            (NodeKind::Mixer(_), ParamRef::GroupPan(i)) if i < GROUPS => {
+                Some(format!("GROUP {} PAN", i + 1))
+            }
             (NodeKind::Plugin(p), ParamRef::Plugin(id)) => {
                 p.params.iter().find(|q| q.id == id).map(|q| q.name.clone())
             }
@@ -789,13 +897,50 @@ impl Node {
             let ch: usize = name.strip_prefix(prefix)?.trim().parse().ok()?;
             (1..=m.params.channels()).contains(&ch).then_some(ch - 1)
         };
+        // Sends, returns and groups go by letter or number.
+        let letter = |prefix: &str| -> Option<usize> {
+            let rest = name.strip_prefix(prefix)?;
+            let c = rest.chars().next()?;
+            ('A'..='D').contains(&c).then(|| c as usize - 'A' as usize)
+        };
+        if let Some(rest) = name.strip_prefix("SEND ") {
+            let mut parts = rest.split(' ');
+            let s = letter("SEND ").filter(|&s| s >= 1)?;
+            let _ = parts.next();
+            return match parts.next() {
+                Some(ch) => {
+                    let ch: usize = ch.parse().ok()?;
+                    (1..=m.params.channels())
+                        .contains(&ch)
+                        .then_some(ParamRef::Send(s as u8, ch - 1))
+                }
+                None => Some(ParamRef::SendMaster(s as u8)),
+            };
+        }
+        if let Some(i) = letter("RETURN ") {
+            return Some(if name.ends_with(" PAN") {
+                ParamRef::ReturnPan(i)
+            } else {
+                ParamRef::Return(i)
+            });
+        }
+        if let Some(rest) = name.strip_prefix("GROUP ") {
+            let g: usize = rest.split(' ').next()?.parse().ok()?;
+            let g = (1..=GROUPS).contains(&g).then_some(g - 1)?;
+            return Some(if name.ends_with(" PAN") {
+                ParamRef::GroupPan(g)
+            } else {
+                ParamRef::Group(g)
+            });
+        }
         match name {
             "MASTER" => Some(ParamRef::Master),
             "AUX" => Some(ParamRef::AuxMaster),
             _ => channel("FADER ")
                 .map(ParamRef::Fader)
                 .or_else(|| channel("PAN ").map(ParamRef::Pan))
-                .or_else(|| channel("AUX ").map(ParamRef::Aux)),
+                .or_else(|| channel("AUX ").map(ParamRef::Aux))
+                .or_else(|| channel("TRIM ").map(ParamRef::Trim)),
         }
     }
 
@@ -821,8 +966,17 @@ impl Node {
                 for (state, src) in m.master.iter_mut().zip(&m.params.master_meter) {
                     state.update(src.take(), dt);
                 }
-                for (state, src) in m.aux.iter_mut().zip(&m.params.aux_meter) {
-                    state.update(src.take(), dt);
+                for (s, meters) in m.sends.iter_mut().enumerate() {
+                    for (state, src) in meters.iter_mut().zip(m.params.send_meter(s)) {
+                        state.update(src.take(), dt);
+                    }
+                }
+                let buses = m.groups.iter_mut().zip(&m.params.groups);
+                let returns = m.returns.iter_mut().zip(&m.params.returns);
+                for (meters, strip) in buses.chain(returns) {
+                    for (state, src) in meters.iter_mut().zip(&strip.meter) {
+                        state.update(src.take(), dt);
+                    }
                 }
             }
             NodeKind::Module(m) => {
@@ -891,6 +1045,18 @@ pub struct Graph {
     pub tracks: crate::tracks::Layout,
     /// The song: scenes of the board, played in order (see `song`).
     pub song: crate::song::Song,
+    /// Controllers bound to controls by MIDI learn (saved with the project).
+    pub midi_map: Vec<MidiBinding>,
+    /// MIDI learn's state.
+    pub learn: Learn,
+    /// Each bound controller's message count as last seen: only new
+    /// messages move a control.
+    midi_map_seen: HashMap<(u8, u8), u32>,
+}
+
+/// "A"–"D".
+fn send_letter(s: usize) -> char {
+    (b'A' + s as u8) as char
 }
 
 impl Default for Graph {
@@ -908,6 +1074,9 @@ impl Default for Graph {
             board: crate::board::Board::default(),
             tracks: crate::tracks::Layout::default(),
             song: crate::song::Song::default(),
+            midi_map: Vec::new(),
+            learn: Learn::default(),
+            midi_map_seen: HashMap::new(),
         }
     }
 }
@@ -948,6 +1117,8 @@ impl Graph {
         self.board = crate::board::Board::default();
         self.tracks = crate::tracks::Layout::default();
         self.song = crate::song::Song::default();
+        self.midi_map.clear();
+        self.learn = Learn::default();
     }
 
     fn alloc_id(&mut self) -> NodeId {
@@ -1025,7 +1196,9 @@ impl Graph {
     }
 
     pub fn add_mixer(&mut self, pos: Pos2, audio: &AudioHandle) -> NodeId {
-        self.add_mixer_with(pos, Arc::new(MixerParams::new(MIXER_CHANNELS)), None, audio)
+        let params = MixerParams::new(MIXER_MAX_CHANNELS);
+        params.set_count(MIXER_CHANNELS);
+        self.add_mixer_with(pos, Arc::new(params), None, audio)
     }
 
     pub fn add_console(&mut self, pos: Pos2, audio: &AudioHandle) -> NodeId {
@@ -1037,7 +1210,8 @@ impl Graph {
         )
     }
 
-    /// A Mixer, or (`console`) a Console; `params` has 4 or 24 channels.
+    /// A Mixer, or (`console`) a Console; `params` has room for 24
+    /// channels.
     pub fn add_mixer_with(
         &mut self,
         pos: Pos2,
@@ -1051,9 +1225,19 @@ impl Graph {
         } else {
             "MIXER"
         });
+        if let Some(c) = console {
+            params.set_count(c.channels);
+        }
+        params.assign_hw();
         let bypass = spawn(
             id,
-            Slot::new(Box::new(Mixer::new(params.clone())), 2),
+            Slot::new(Box::new(Mixer::new(params.clone())), dsp::CHANNEL_OUTPUTS),
+            audio,
+        );
+        let bus = self.alloc_id();
+        spawn(
+            bus,
+            Slot::new(Box::new(MixerBus::new(params.clone())), dsp::BUS_OUTPUTS),
             audio,
         );
         self.nodes.push(Node {
@@ -1068,8 +1252,14 @@ impl Graph {
                     .map(|_| MeterState::default())
                     .collect(),
                 params,
+                bus,
                 master: Default::default(),
-                aux: Default::default(),
+                sends: Default::default(),
+                groups: Default::default(),
+                returns: Default::default(),
+                names: Vec::new(),
+                window: false,
+                docked: false,
                 console,
             }),
         });
@@ -1208,8 +1398,12 @@ impl Graph {
                 self.add_osc_with(pos, Arc::new(p), audio)
             }
             NodeKind::Mixer(m) => {
-                let console = m.console;
-                self.add_mixer_with(pos, Arc::new(m.params.copy()), console, audio)
+                let (console, names) = (m.console, m.names.clone());
+                let copy = self.add_mixer_with(pos, Arc::new(m.params.copy()), console, audio);
+                if let Some(NodeKind::Mixer(c)) = self.node_mut(copy).map(|n| &mut n.kind) {
+                    c.names = names;
+                }
+                copy
             }
             NodeKind::Plugin(p) => {
                 let (path, state, pinned) = (p.meta.path.clone(), p.save_state(), p.pinned.clone());
@@ -1262,6 +1456,10 @@ impl Graph {
     }
 
     pub fn remove_node(&mut self, id: NodeId, audio: &AudioHandle) {
+        let bus = match self.node(id).map(|n| &n.kind) {
+            Some(NodeKind::Mixer(m)) => Some(m.bus),
+            _ => None,
+        };
         if let Some(i) = self.nodes.iter().position(|n| n.id == id)
             && let NodeKind::Plugin(mut p) = self.nodes.remove(i).kind
         {
@@ -1274,6 +1472,10 @@ impl Graph {
         }
         self.groups.retain(|g| !g.members.is_empty());
         self.tracks.forget(id);
+        self.midi_map.retain(|b| b.target.node != id);
+        if self.learn.armed.is_some_and(|(t, _)| t.node == id) {
+            self.learn.armed = None;
+        }
         for n in &mut self.nodes {
             if let NodeKind::Module(m) = &mut n.kind
                 && m.target.is_some_and(|t| t.node == id)
@@ -1283,6 +1485,9 @@ impl Graph {
         }
         self.sync(audio);
         audio.send(Command::RemoveNode(id));
+        if let Some(bus) = bus {
+            audio.send(Command::RemoveNode(bus));
+        }
     }
 
     pub fn move_nodes(&mut self, ids: &HashSet<NodeId>, delta: Vec2) {
@@ -1415,9 +1620,50 @@ impl Graph {
             }
             m.midi_seen = Some(seq);
         }
+        // MIDI learn: the armed control takes the next controller moved.
+        let (count, channel, number) = midi.last_cc();
+        match self.learn.armed {
+            Some((t, None)) => self.learn.armed = Some((t, Some(count))),
+            Some((t, Some(since))) if since != count => {
+                self.bind(channel as u8, number as u8, t);
+                self.learn.armed = None;
+            }
+            _ => {}
+        }
+        for b in &self.midi_map {
+            let (value, seq) = midi.cc(b.channel as usize, b.cc as usize);
+            let seen = self.midi_map_seen.insert((b.channel, b.cc), seq);
+            if seen.is_some_and(|s| s != seq) {
+                writes.push((b.target, Write::Norm(value)));
+            }
+        }
         for (target, write) in writes {
             self.write_param(target, write);
         }
+    }
+
+    /// Binds CC `cc` on `channel` to `target`, replacing whatever that
+    /// controller or that control had.
+    pub fn bind(&mut self, channel: u8, cc: u8, target: Target) {
+        self.midi_map
+            .retain(|b| (b.channel, b.cc) != (channel, cc) && b.target != target);
+        self.midi_map.push(MidiBinding {
+            channel,
+            cc,
+            target,
+        });
+        self.midi_map_seen.remove(&(channel, cc));
+    }
+
+    /// Forgets `target`'s controller, if it has one.
+    pub fn unbind(&mut self, target: Target) {
+        self.midi_map.retain(|b| b.target != target);
+    }
+
+    /// The controller bound to `target`, if any.
+    #[cfg(test)]
+    pub fn binding(&self, target: Target) -> Option<&MidiBinding> {
+        self.midi_map.iter().find(|b| b.target == target)
     }
 
     fn write_param(&self, t: Target, write: Write) {
@@ -1457,6 +1703,29 @@ impl Graph {
             }
             (NodeKind::Mixer(m), ParamRef::Master) => m.params.master.set(norm),
             (NodeKind::Mixer(m), ParamRef::AuxMaster) => m.params.aux_master.set(norm),
+            (NodeKind::Mixer(m), ParamRef::Send(s, ch))
+                if (1..SENDS as u8).contains(&s) && ch < m.params.channels() =>
+            {
+                m.params.send(s as usize)[ch].set(norm)
+            }
+            (NodeKind::Mixer(m), ParamRef::SendMaster(s)) if (1..SENDS as u8).contains(&s) => {
+                m.params.send_master(s as usize).set(norm)
+            }
+            (NodeKind::Mixer(m), ParamRef::Trim(ch)) if ch < m.params.channels() => {
+                m.params.trim[ch].set((norm * 48.0 - 24.0).round())
+            }
+            (NodeKind::Mixer(m), ParamRef::Return(i)) if i < RETURNS => {
+                m.params.returns[i].fader.set(norm)
+            }
+            (NodeKind::Mixer(m), ParamRef::ReturnPan(i)) if i < RETURNS => {
+                m.params.returns[i].pan.set(norm * 2.0 - 1.0)
+            }
+            (NodeKind::Mixer(m), ParamRef::Group(i)) if i < GROUPS => {
+                m.params.groups[i].fader.set(norm)
+            }
+            (NodeKind::Mixer(m), ParamRef::GroupPan(i)) if i < GROUPS => {
+                m.params.groups[i].pan.set(norm * 2.0 - 1.0)
+            }
             (NodeKind::Plugin(p), ParamRef::Plugin(id)) => {
                 p.send_param(id, norm as f64);
             }
@@ -1573,11 +1842,7 @@ impl Graph {
             && self
                 .node(to.node)
                 .is_some_and(|n| n.input_ports().contains(&to.port));
-        if !exists
-            || is_midi(from.port) != is_midi(to.port)
-            || from.node == to.node
-            || self.reaches(to.node, from.node)
-        {
+        if !exists || is_midi(from.port) != is_midi(to.port) || self.would_loop(from, to) {
             return false;
         }
         self.cables.retain(|c| c.to != to);
@@ -1616,17 +1881,59 @@ impl Graph {
             return;
         }
         m.console = Some(c);
+        m.params.set_count(c.channels);
         self.cables
             .retain(|k| k.to.node != id || is_midi(k.to.port) || k.to.port < c.channels);
         self.sync(audio);
     }
 
-    pub fn would_cycle(&self, from: NodeId, to: NodeId) -> bool {
-        from == to || self.reaches(to, from)
+    /// Would a cable from `from` to `to` close a loop? Mixers count as two
+    /// stages (see `dsp::Mixer`): a send may go through effects and come
+    /// back on the same mixer's returns.
+    pub fn would_loop(&self, from: PortRef, to: PortRef) -> bool {
+        let (a, _) = self.engine_src(from);
+        let (b, _) = self.engine_dst(to);
+        a == b || self.engine_reaches(b, a)
     }
 
-    /// Is there a path of cables from `start` to `target`?
-    fn reaches(&self, start: NodeId, target: NodeId) -> bool {
+    /// The engine node and output that make output `p`: a mixer's OUT
+    /// comes from its bus stage.
+    fn engine_src(&self, p: PortRef) -> (NodeId, usize) {
+        match self.node(p.node).map(|n| &n.kind) {
+            Some(NodeKind::Mixer(m)) if p.port == 0 => (m.bus, 0),
+            _ => (p.node, p.port),
+        }
+    }
+
+    /// The engine node and input that take input `p`: a Mixer's returns go
+    /// to its bus stage.
+    fn engine_dst(&self, p: PortRef) -> (NodeId, usize) {
+        match self.node(p.node).map(|n| &n.kind) {
+            Some(NodeKind::Mixer(m))
+                if m.console.is_none() && !is_midi(p.port) && p.port >= RETURN_PORT =>
+            {
+                (m.bus, dsp::BUS_RETURN_IN + p.port - RETURN_PORT)
+            }
+            _ => (p.node, p.port),
+        }
+    }
+
+    /// Every connection between engine nodes: the cables, and each mixer's
+    /// channel stage into its bus stage.
+    fn engine_edges(&self) -> Vec<(NodeId, NodeId)> {
+        self.cables
+            .iter()
+            .map(|c| (self.engine_src(c.from).0, self.engine_dst(c.to).0))
+            .chain(self.nodes.iter().filter_map(|n| match &n.kind {
+                NodeKind::Mixer(m) => Some((n.id, m.bus)),
+                _ => None,
+            }))
+            .collect()
+    }
+
+    /// Is there a path from engine node `start` to `target`?
+    fn engine_reaches(&self, start: NodeId, target: NodeId) -> bool {
+        let edges = self.engine_edges();
         let mut stack = vec![start];
         let mut seen = HashSet::new();
         while let Some(n) = stack.pop() {
@@ -1634,12 +1941,7 @@ impl Graph {
                 return true;
             }
             if seen.insert(n) {
-                stack.extend(
-                    self.cables
-                        .iter()
-                        .filter(|c| c.from.node == n)
-                        .map(|c| c.to.node),
-                );
+                stack.extend(edges.iter().filter(|e| e.0 == n).map(|e| e.1));
             }
         }
         false
@@ -1661,14 +1963,20 @@ impl Graph {
             .nodes
             .iter()
             .filter(|n| {
-                let sink = matches!(n.kind, NodeKind::Mixer(_))
-                    && !self.cables.iter().any(|c| {
-                        c.from
-                            == PortRef {
-                                node: n.id,
-                                port: 0,
-                            }
-                    });
+                // A mixer is heard through the device: its main output, or
+                // outputs straight to hardware pairs.
+                let sink = match &n.kind {
+                    NodeKind::Mixer(m) => {
+                        !self.cables.iter().any(|c| {
+                            c.from
+                                == PortRef {
+                                    node: n.id,
+                                    port: 0,
+                                }
+                        }) || !m.params.hw_pairs().is_empty()
+                    }
+                    _ => false,
+                };
                 sink || n.runs_unheard()
             })
             .map(|n| n.id)
@@ -1688,55 +1996,133 @@ impl Graph {
     }
 
     /// Sends a topologically sorted processing order to the engine (Kahn).
+    /// Each mixer is two engine nodes: its channel stage (the node's id),
+    /// then its bus stage.
     fn sync(&self, audio: &AudioHandle) {
         let heard = self.heard();
-        let mut indegree: HashMap<NodeId, usize> = self.nodes.iter().map(|n| (n.id, 0)).collect();
-        for c in &self.cables {
-            *indegree.entry(c.to.node).or_default() += 1;
+        let mut entries: Vec<TopoEntry> = Vec::with_capacity(self.nodes.len() + 4);
+        for n in &self.nodes {
+            let listened = heard.contains(&n.id);
+            let mut entry = TopoEntry {
+                id: n.id,
+                inputs: [None; MAX_INPUTS],
+                midi_input: None,
+                sink: false,
+                hw: Vec::new(),
+                heard: listened,
+            };
+            if let NodeKind::Mixer(m) = &n.kind {
+                let slots = m.params.assign_hw();
+                entry.hw = slots
+                    .iter()
+                    .map(|&(s, pair)| (dsp::CHANNEL_HW_PORT + s, pair))
+                    .collect();
+                let mut inputs = [None; MAX_INPUTS];
+                inputs[0] = Some((n.id, dsp::MAIN_SUM));
+                for g in 0..GROUPS {
+                    inputs[dsp::BUS_GROUP_IN + g] = Some((n.id, dsp::GROUP_PORT + g));
+                }
+                // The main mix feeds the device unless OUT is patched.
+                let sink = !self.cables.iter().any(|c| c.from == PortRef { node: n.id, port: 0 });
+                entries.push(entry);
+                entries.push(TopoEntry {
+                    id: m.bus,
+                    inputs,
+                    midi_input: None,
+                    sink,
+                    hw: slots
+                        .iter()
+                        .map(|&(s, pair)| (dsp::BUS_HW_PORT + s, pair))
+                        .collect(),
+                    heard: listened,
+                });
+                continue;
+            }
+            entries.push(entry);
         }
-        let mut ready: Vec<NodeId> = self
-            .nodes
-            .iter()
-            .filter(|n| indegree[&n.id] == 0)
-            .map(|n| n.id)
+        let place: HashMap<NodeId, usize> =
+            entries.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        for c in &self.cables {
+            let (src, sport) = self.engine_src(c.from);
+            let (dst, dport) = self.engine_dst(c.to);
+            let Some(&i) = place.get(&dst) else {
+                continue;
+            };
+            if is_midi(c.to.port) {
+                entries[i].midi_input = Some(src);
+            } else if dport < MAX_INPUTS {
+                entries[i].inputs[dport] = Some((src, sport));
+            }
+        }
+        // Who feeds whom, one edge per input.
+        let mut indegree = vec![0usize; entries.len()];
+        let mut next: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
+        for (i, e) in entries.iter().enumerate() {
+            let sources = e.inputs.iter().flatten().map(|s| s.0).chain(e.midi_input);
+            for src in sources {
+                if let Some(&j) = place.get(&src) {
+                    indegree[i] += 1;
+                    next[j].push(i);
+                }
+            }
+        }
+        let mut ready: Vec<usize> = (0..entries.len())
+            .filter(|&i| indegree[i] == 0)
             .rev()
             .collect();
-
-        let mut order = Vec::with_capacity(self.nodes.len());
-        while let Some(id) = ready.pop() {
-            let mut inputs = [None; MAX_INPUTS];
-            let mut midi_input = None;
-            for c in self.cables.iter().filter(|c| c.to.node == id) {
-                if is_midi(c.to.port) {
-                    midi_input = Some(c.from.node);
-                } else if c.to.port < MAX_INPUTS {
-                    inputs[c.to.port] = Some((c.from.node, c.from.port));
-                }
-            }
-            // A mixer feeds the device unless its main output is patched.
-            let mixer = self
-                .node(id)
-                .is_some_and(|n| matches!(n.kind, NodeKind::Mixer(_)));
-            let sink = mixer
-                && !self
-                    .cables
-                    .iter()
-                    .any(|c| c.from == PortRef { node: id, port: 0 });
-            order.push(TopoEntry {
-                id,
-                inputs,
-                midi_input,
-                sink,
-                heard: heard.contains(&id),
-            });
-            for c in self.cables.iter().filter(|c| c.from.node == id) {
-                let d = indegree.get_mut(&c.to.node).expect("cable to unknown node");
-                *d -= 1;
-                if *d == 0 {
-                    ready.push(c.to.node);
+        let mut sorted = Vec::with_capacity(entries.len());
+        while let Some(i) = ready.pop() {
+            sorted.push(i);
+            for &j in &next[i] {
+                indegree[j] -= 1;
+                if indegree[j] == 0 {
+                    ready.push(j);
                 }
             }
         }
+        let mut slots: Vec<Option<TopoEntry>> = entries.into_iter().map(Some).collect();
+        let order = sorted
+            .into_iter()
+            .filter_map(|i| slots[i].take())
+            .collect();
         audio.send(Command::SetTopology(Box::new(Topology::new(order))));
+    }
+
+    /// Sends the processing order again, after a change the engine must
+    /// know of (a mixer's routing to hardware outputs).
+    pub fn resync(&self, audio: &AudioHandle) {
+        self.sync(audio);
+    }
+
+    /// Opens or closes a Mixer's MixConsole.
+    pub fn toggle_mix_console(&mut self, id: NodeId) {
+        if let Some(NodeKind::Mixer(m)) = self.node_mut(id).map(|n| &mut n.kind) {
+            m.window = !m.window;
+        }
+    }
+
+    /// Puts a Mixer's MixConsole in the dock under the board, or back in a
+    /// window of its own; either way it is shown.
+    pub fn dock_mix_console(&mut self, id: NodeId, docked: bool) {
+        if let Some(NodeKind::Mixer(m)) = self.node_mut(id).map(|n| &mut n.kind) {
+            m.docked = docked;
+            m.window = true;
+        }
+    }
+
+    /// Sets how many channels a Mixer has, unplugging those it loses.
+    pub fn set_mixer_channels(&mut self, id: NodeId, n: usize, audio: &AudioHandle) {
+        let Some(NodeKind::Mixer(m)) = self.node(id).map(|n| &n.kind) else {
+            return;
+        };
+        if m.console.is_some() {
+            return;
+        }
+        m.params.set_count(n);
+        let n = m.params.count();
+        self.cables.retain(|k| {
+            k.to.node != id || is_midi(k.to.port) || k.to.port < n || k.to.port >= RETURN_PORT
+        });
+        self.sync(audio);
     }
 }

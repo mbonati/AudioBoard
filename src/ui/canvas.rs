@@ -140,6 +140,14 @@ enum Action {
     SetTarget(NodeId, Option<Target>),
     /// Reshape a Console (12/24 channels, horizontal/vertical).
     SetConsole(NodeId, Console),
+    /// A Mixer's channel count.
+    MixerChannels(NodeId, usize),
+    /// A Mixer's routing to the device's outputs changed.
+    MixerRouted,
+    /// Open or close a Mixer's MixConsole.
+    ToggleMixConsole(NodeId),
+    /// MIDI learn (see `learn`).
+    Learn(super::learn::Change),
     /// Bypass these effects, or switch them back on if all are bypassed.
     ToggleBypass(Vec<NodeId>),
     BypassSelection,
@@ -789,12 +797,12 @@ impl Editor {
             for (&pr, &pos) in candidates {
                 // MIDI only into MIDI, audio only into audio.
                 let (from, to) = if d.from_output {
-                    (d.anchor.node, pr.node)
+                    (d.anchor, pr)
                 } else {
-                    (pr.node, d.anchor.node)
+                    (pr, d.anchor)
                 };
                 let valid =
-                    is_midi(pr.port) == is_midi(d.anchor.port) && !graph.would_cycle(from, to);
+                    is_midi(pr.port) == is_midi(d.anchor.port) && !graph.would_loop(from, to);
                 let dist = (pos - p).length();
                 if valid && dist < 22.0 * z.max(0.8) && best.is_none_or(|b| dist < b.2) {
                     best = Some((pr, pos, dist));
@@ -984,6 +992,7 @@ impl Editor {
 
             let in_ports = node.input_ports();
             let out_ports = node.output_ports();
+            let node_outputs = node.outputs().len();
             let sources: Vec<Option<(Color32, String)>> = (0..node.inputs().len())
                 .map(|i| {
                     inputs
@@ -1024,7 +1033,11 @@ impl Editor {
                                 actions.push(Action::SetConsole(id, shape));
                             }
                         } else {
-                            nodes::mixer(&view, id, accent, m, &sources, outs);
+                            let patched: Vec<bool> = (0..node_outputs)
+                                .map(|port| outputs.contains(&PortRef { node: id, port }))
+                                .collect();
+                            let ev = super::mixer::draw(&view, id, accent, m, &sources, &patched);
+                            actions.extend(mixer_actions(id, ev));
                         }
                     }
                     NodeKind::Plugin(p) => {
@@ -1166,12 +1179,16 @@ impl Editor {
             }
         }
 
+        let hits = hits.into_inner();
+        for change in super::learn::overlay(ui, &painter, &super::learn::View::of(graph), &hits, pointer, true) {
+            actions.push(Action::Learn(change));
+        }
         self.midi_mapping(
             ui,
             &painter,
             graph,
             &node_rects,
-            hits.into_inner(),
+            hits,
             map_button,
             pointer,
             &mut actions,
@@ -1587,7 +1604,9 @@ impl Editor {
         let pressed = |k: Key| ui.input(|i| i.key_pressed(k));
         let has_selection = !self.selected.is_empty();
 
-        if has_selection && (pressed(Key::Delete) || pressed(Key::Backspace)) {
+        // While learning MIDI, Backspace forgets a binding (see `learn`).
+        let learning = graph.learn.on;
+        if has_selection && !learning && (pressed(Key::Delete) || pressed(Key::Backspace)) {
             actions.push(Action::RemoveSelection);
         }
         if has_selection && cmd && pressed(Key::D) {
@@ -1597,7 +1616,7 @@ impl Editor {
             actions.push(Action::SelectAll);
         }
         // Esc that closes a menu does only that.
-        if pressed(Key::Escape) && !menu_open {
+        if pressed(Key::Escape) && !menu_open && !learning {
             actions.push(if self.mapping.is_some() {
                 Action::CancelMapping
             } else if self.focus.is_some() {
@@ -1887,6 +1906,10 @@ impl Editor {
                         graph.set_console(id, shape, audio);
                     }
                 }
+                Action::MixerChannels(id, n) => graph.set_mixer_channels(id, n, audio),
+                Action::MixerRouted => graph.resync(audio),
+                Action::ToggleMixConsole(id) => graph.toggle_mix_console(id),
+                Action::Learn(change) => super::learn::apply(graph, change),
                 Action::CollapseSelection => self.collapse_selection(graph),
                 Action::CollapseAll(collapsed) => graph.set_all_collapsed(collapsed),
                 Action::GroupSelection => {
@@ -2737,4 +2760,19 @@ fn type_label(graph: &Graph, target: TipTarget) -> Option<(String, String)> {
             Some(("Module".to_owned(), parts.join(" · ")))
         }
     }
+}
+
+/// What a Mixer's card asks of the graph.
+fn mixer_actions(id: NodeId, ev: super::mixer::Events) -> Vec<Action> {
+    let mut v = Vec::new();
+    if let Some(n) = ev.channels {
+        v.push(Action::MixerChannels(id, n));
+    }
+    if ev.routed {
+        v.push(Action::MixerRouted);
+    }
+    if ev.toggle_window {
+        v.push(Action::ToggleMixConsole(id));
+    }
+    v
 }
