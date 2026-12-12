@@ -219,6 +219,10 @@ enum KindData {
         /// The audio file the module plays (Splitter's sample), embedded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sample: Option<crate::audio::sample::Saved>,
+        /// The audio files the module plays from where they are (Stems'
+        /// tracks), in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tracks: Vec<String>,
     },
     /// A plugin: where it lives (a VST3 bundle, or an Audio Unit's
     /// pseudo-path) and its complete state.
@@ -344,6 +348,7 @@ fn node_data(
                     })
                 }),
                 sample: p.sample.get().map(|s| s.saved()),
+                tracks: crate::audio::modules::stems::paths(p),
             }
         }
     };
@@ -539,6 +544,7 @@ fn instantiate(
                 toggle,
                 data: extra,
                 sample,
+                tracks,
                 ..
             } => {
                 // Frakture was first called Fractal.
@@ -568,7 +574,11 @@ fn instantiate(
                 {
                     p.sample.set(Some(Arc::new(s)));
                 }
-                graph.add_module_with(pos, Arc::new(p), audio)
+                let p = Arc::new(p);
+                if !tracks.is_empty() {
+                    crate::audio::modules::stems::restore(&p, tracks);
+                }
+                graph.add_module_with(pos, p, audio)
             }
         };
         if let Some(n) = graph.node_mut(id) {

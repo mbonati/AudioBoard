@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::cue::{self, Cue, Field, Glide, NodeCue, Set, Target};
 use crate::audio::engine::NodeId;
-use crate::audio::modules::{ModuleKind, fjord, iris, midicer, orrery, pops, vesper};
+use crate::audio::modules::{ModuleKind, fjord, iris, midicer, orrery, pops, stems, vesper};
 use crate::audio::params::{NOTE_NAMES, OSC_PARAMS, ParamSpec, TEMPO_RANGE, Taper, Unit, Waveform, osc};
 use crate::graph::{Graph, Node, NodeKind, is_midi};
 
@@ -706,7 +706,35 @@ pub fn scene_cue(
             cue.nodes.push(nc);
         }
     }
+    if full {
+        cue.nodes.extend(stems_cues(graph, song, scene.id, id));
+    }
     cue
+}
+
+/// Tells each Stems node the song drives which scene is recalled (0: none),
+/// so it plays that scene's slice from the cue's beat.
+fn stems_cues<'a>(
+    graph: &'a Graph,
+    song: &'a Song,
+    scene: u32,
+    id: u32,
+) -> impl Iterator<Item = NodeCue> + 'a {
+    graph
+        .nodes
+        .iter()
+        .filter(|n| song.drives(n))
+        .filter_map(move |n| match &n.kind {
+            NodeKind::Module(m) if m.params.kind == ModuleKind::Stems => Some(NodeCue {
+                target: Target::Module(m.params.clone()),
+                bypass: n.bypass.clone(),
+                sets: stems::cue_sets(scene, id)
+                    .iter()
+                    .map(|&(i, v)| Set::new(Field::Data(i as u32), v, Glide::Step))
+                    .collect(),
+            }),
+            _ => None,
+        })
 }
 
 fn node_cue(
@@ -1045,7 +1073,9 @@ impl Player {
                 self.queued = None;
                 let scene = self.loaded.and_then(|l| song.scene(l.0));
                 let id = self.id();
-                let cue = scene_cue(graph, song, scene, 0, false, id, cue::NOW);
+                let mut cue = scene_cue(graph, song, scene, 0, false, id, cue::NOW);
+                // Stems go back to their timeline.
+                cue.nodes.extend(stems_cues(graph, song, 0, id));
                 self.pending = Some(Pending {
                     id,
                     at: cue::NOW,

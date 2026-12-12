@@ -1,6 +1,6 @@
 [package]
 name = "audioboard"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 
 # The node SDK and the UI Kit are their own crates (see README, "Node
@@ -26,6 +26,7 @@ rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 vst3-host = { version = "0.10.0", default-features = false }
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
 
 # Compiles the Audio Unit host on macOS (build.rs, src/audio/au_host.m).
 [build-dependencies]

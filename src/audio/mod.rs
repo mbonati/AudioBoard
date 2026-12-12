@@ -9,6 +9,7 @@ pub mod input;
 pub mod midi;
 pub mod modules;
 pub mod node_plugin;
+pub mod parallel;
 pub mod params;
 pub mod plugin;
 pub mod record;
