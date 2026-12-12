@@ -13,7 +13,8 @@ track's chain of devices in a row (see Track view).
 - **A mixer like a DAW's.** The [Mixer](#output) grows from 1 to 24 channels as you need them. Each channel has
   trim, polarity, four FX sends (pre or post fader), and routing to the main mix, to one of four groups, or
   straight to an output pair of its own on a multi-channel interface. There are FX returns, groups, a mono
-  master and a **MixConsole** window laid out like Cubase's or Logic's.
+  master, and a **MixConsole** laid out like Cubase's or Logic's. It opens in a window, or docks under the
+  board with a tab per Mixer.
 - **[Stems](#sources)**, a multitrack player: up to eight audio files on one timeline, with tempo detection.
   Its slices follow the song's scenes, so an arrangement plays Intro, Verse, Chorus with the song.
 - **Metronome**, in seven tones: send it to its own outputs to put the click in the headphones only.
@@ -1496,6 +1497,16 @@ compact card on the canvas. **MIXCONSOLE** opens it in a window of its own, with
 Every control there behaves as it does on the card: drag it, double-click to reset, and MIDI learn works in
 the window too. The mixer's settings, names included, are saved with the project.
 
+**Window or dock.** The MixConsole opens in a window of its own. **Dock** in its toolbar moves it into a panel
+under the board instead, in both the node view and the track view.
+
+- Each docked Mixer gets a **tab** with its name. The one docked last comes to the front; click a tab to
+  switch, its × closes that console, and **Close all** closes them all.
+- Drag the panel's top edge to make it taller or shorter. A short panel scrolls the strips up and down as
+  well as sideways.
+- **Undock** in the console's toolbar puts it back in a window.
+- **MIXCONSOLE** on a Mixer opens or closes its console where it was last: docked or in a window.
+
 **Console (12 or 24 channels)**: a larger mixer with two shapes, chosen with its switches.
 **H** (horizontal) lays the channel strips side by side, as on a mixing desk, with vertical faders; the
 inputs line the node's top edge and their cables drop in from above. **V** (vertical) stacks the strips as
@@ -1731,7 +1742,7 @@ Gain staging follows a DAW's:
 | Record / stop recording | REC in the toolbar, or R; stopping opens the export (see Recording and export) |
 | Tempo | drag the BPM field, click it to type, TAP or T to tap it |
 | Bind a MIDI controller to a control | **MIDI LEARN** in the toolbar, click the control, move the controller; ⌫ removes, Esc ends (see MIDI learn) |
-| Open a Mixer's MixConsole | **MIXCONSOLE** on the Mixer |
+| Open a Mixer's MixConsole | **MIXCONSOLE** on the Mixer; **Dock** / **Undock** in its toolbar moves it under the board (a tab per Mixer) or to a window |
 | Show / hide the oscilloscope and spectrum | panel button in the toolbar |
 
 The full list of shortcuts appears when hovering the **?** button in the toolbar.
@@ -2483,8 +2494,9 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
   Four FX returns, so an effect can be patched send → effect → return on the same mixer.
 - **Groups and routing.** Four groups. Every channel, return and group is routed to the main mix, a group, or
   an output pair of the interface. The master gained MONO.
-- **MixConsole.** The mixer opens in a window of its own with DAW-style strips: dB-scaled faders, stereo
-  meters with clip lights, level and peak readouts, coloured name plates.
+- **MixConsole.** DAW-style strips: dB-scaled faders, stereo meters with clip lights, level and peak
+  readouts, coloured name plates. It opens in a window of its own, or docks under the board, in the node
+  view and the track view, with a tab for each docked Mixer.
 - **Faster to read.** The canvas card was redrawn: channel rows with pan, the four send knobs, fader, meter
   and route tag, then an FX section and the master row.
 

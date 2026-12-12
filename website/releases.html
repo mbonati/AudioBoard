@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Release notes · AudioBoard</title>
+<meta name="description" content="What changed in each version of AudioBoard: the new Mixer and MixConsole, Stems, the Metronome, MIDI learn, multi-channel interfaces, and earlier releases.">
+<meta name="theme-color" content="#141518">
+<script>document.documentElement.classList.add("js")</script>
+<link rel="icon" href="assets/img/logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="assets/css/fonts.css">
+<link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="AudioBoard home"><img src="assets/img/logo.svg" alt="" width="34" height="34">AudioBoard</a>
+    <button class="nav-toggle" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h14M3 10h14M3 14h14"/></svg></button>
+    <nav class="nav-links" aria-label="Main">
+      <a href="index.html">Home</a>
+      <a href="index.html#listen">Listen</a>
+      <a href="nodes.html">Nodes</a>
+      <a href="guide.html">Guide</a>
+      <a href="architecture.html">Architecture</a>
+      <a href="sdk.html">SDK</a>
+      <a href="releases.html" aria-current="page">Releases</a>
+      <a class="gh" href="https://github.com/mbonati/AudioBoard"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="page-hero">
+  <div class="wrap">
+    <span class="label">Release notes</span>
+    <h1>What's new, <span class="outline" style="--accent: var(--amber)">version by version.</span></h1>
+    <p class="lead">Each version's builds for macOS, Linux and Windows are on the <a href="https://github.com/mbonati/AudioBoard/releases">Releases page</a> on GitHub, with notes made from the pull requests merged since the one before. Here is what each one brings, in plain words.</p>
+  </div>
+</section>
+
+<div class="wrap doc" style="--accent: var(--amber)">
+  <nav class="toc" aria-label="On this page">
+    <span class="label">Versions</span>
+    <a href="#unreleased">Unreleased</a>
+    <a href="#v0.1.4">v0.1.4</a>
+    <a href="#v0.1.2">v0.1.2</a>
+    <a href="#v0.1.1">v0.1.1</a>
+  </nav>
+
+  <article class="prose">
+    <section id="unreleased">
+      <h2>Unreleased</h2>
+      <p class="dim">On the way to the next release.</p>
+      <figure>
+        <img src="assets/shots/mixconsole-1x.png" srcset="assets/shots/mixconsole-1x.png 1880w, assets/shots/mixconsole.png 3760w" sizes="(max-width: 900px) 100vw, 820px" width="1880" height="790" loading="lazy" alt="The MixConsole with channel strips, FX returns, groups, send masters and the main strip." data-zoom="assets/shots/mixconsole.png" data-title="MixConsole">
+        <figcaption>The new MixConsole</figcaption>
+      </figure>
+      <h3>Mixer</h3>
+      <ul>
+        <li><strong>Channels.</strong> Rebuilt in the manner of Cubase's and Logic's mixers. Add channels as you go (1–24) with + and −. Each has trim, polarity, pan, mute, solo and an editable name.</li>
+        <li><strong>Sends and returns.</strong> Four FX sends (A–D), each pre or post fader, with send masters and output ports. Four FX returns, so an effect can be patched send → effect → return on the same mixer.</li>
+        <li><strong>Groups and routing.</strong> Four groups. Every channel, return and group goes to the main mix, a group, or an output pair of the interface. The master gained MONO.</li>
+        <li><strong>MixConsole.</strong> DAW-style strips: dB-scaled faders, stereo meters with clip lights, level and peak readouts, coloured name plates. In a window of its own, or <strong>docked under the board</strong> in the node and track views, with a tab for each docked Mixer.</li>
+        <li><strong>The card.</strong> Redrawn on the canvas: channel rows with pan, four send knobs, fader, meter and route tag, then the FX section and the master row.</li>
+      </ul>
+      <h3>Audio, nodes and controls</h3>
+      <ul>
+        <li><strong>Multi-channel interfaces.</strong> Up to 64 outputs (32 pairs) and 32 inputs. Mixer channels, sends, returns and groups can each play on outputs of their own.</li>
+        <li><strong><a href="nodes.html#node-metronome">Metronome</a></strong>, a new source. It follows the transport with an accented first beat and 1–4 subdivisions, in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own outputs for the headphones.</li>
+        <li><strong>MIDI learn</strong> on every knob, fader and button, from MIDI LEARN in the toolbar, saved in the project.</li>
+      </ul>
+      <h3>Changes</h3>
+      <ul>
+        <li>The Mixer's send ports are now named SEND A–D (the old AUX is SEND A). Older projects open with their sends and levels as they were.</li>
+      </ul>
+    </section>
+
+    <section id="v0.1.4">
+      <h2>v0.1.4 <span class="dim" style="font-size: .6em">2026-12-12</span></h2>
+      <figure>
+        <img src="assets/shots/stems.png" width="2096" height="1142" loading="lazy" alt="Stems panel: five coloured tracks on one timeline, with scene slices under the ruler." data-title="Stems">
+        <figcaption>Stems, with slices for the song's scenes</figcaption>
+      </figure>
+      <ul>
+        <li><strong><a href="nodes.html#node-stems">Stems</a></strong>, a multitrack player: up to eight WAV/AIFF/MP3 tracks on one timeline, each with mute, solo, fader, pan and meter. It has a transport synced to the board, cycle regions, tempo detection with → TEMPO and ALIGN, and scene slices that follow Song Mode.</li>
+        <li><strong><a href="nodes.html#node-quartz">Quartz</a></strong>, an eight-voice, four-operator FM synthesizer after the Yamaha TX81Z, with eight waveforms.</li>
+        <li><strong><a href="nodes.html#node-stormo">Stormo</a></strong>, a swarm synthesizer: every note a swarm of moving signal paths.</li>
+        <li><strong>Multicore engine.</strong> Independent branches of the patch run in parallel on the processor's cores. A cores indicator in the status bar opens a resources popover, which can be detached as a window.</li>
+        <li><strong>Look.</strong> A splash screen, the Chillax wordmark, and the version in the title bar.</li>
+      </ul>
+    </section>
+
+    <section id="v0.1.2">
+      <h2>v0.1.2 <span class="dim" style="font-size: .6em">2026-11-22</span></h2>
+      <ul>
+        <li><strong><a href="guide.html#song">Song Mode</a>.</strong> Scenes of the board (every node's settings, patterns and mixer levels) played in order as steps of a song, each on its bar, with its own tempo and key.</li>
+      </ul>
+    </section>
+
+    <section id="v0.1.1">
+      <h2>v0.1.1 <span class="dim" style="font-size: .6em">2026-11-21</span></h2>
+      <ul>
+        <li><strong>Ready-made builds.</strong> The first ones, for macOS (universal), Linux and Windows, made by the release workflow.</li>
+        <li><strong><a href="guide.html#tracks">Track view</a>.</strong> The patch shown as tracks, in the spirit of Ableton Live (<kbd>V</kbd>).</li>
+        <li><strong><a href="nodes.html#node-sibyl">Sibyl</a></strong>, a sixteen-voice analog polysynth.</li>
+        <li><strong>Node plugins.</strong> The node <a href="sdk.html">SDK</a> and UI Kit, plus VST3 and Audio Unit hosting.</li>
+        <li><strong><a href="nodes.html#node-iris">Iris</a></strong>, the visuals node.</li>
+        <li><strong>New nodes.</strong> Fjord, Orrery and the Euclidean MIDI nodes with patterns, Colloid, Vesper and more.</li>
+      </ul>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <a class="brand" href="index.html"><img src="assets/img/logo.svg" alt="" width="30" height="30"> AudioBoard</a>
+      <p class="dim" style="margin-top: 12px">A node-based modular synthesizer in Rust. Built with egui and eframe, cpal, midir and vst3-host. Every panel on this site is rendered from the app.</p>
+    </div>
+    <nav aria-label="Footer">
+      <a href="index.html">Home</a><a href="nodes.html">Nodes</a><a href="guide.html">Guide</a><a href="architecture.html">Architecture</a><a href="sdk.html">SDK</a><a href="releases.html">Releases</a><a href="https://github.com/mbonati/AudioBoard">Source</a>
+    </nav>
+  </div>
+</footer>
+
+<script src="assets/js/site.js"></script>
+</body>
+</html>

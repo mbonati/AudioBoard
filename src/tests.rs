@@ -14591,4 +14591,3 @@ mod mixer_buses {
         assert!(g.midi_map.is_empty());
     }
 }
-include!("../website/tools/site_snapshots.rs");

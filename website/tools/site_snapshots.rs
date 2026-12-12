@@ -522,7 +522,7 @@ mod site_snap {
                     .show(ui, |ui| {
                         crate::ui::mixer::console(
                             ui,
-                            crate::ui::mixer::ConsoleView { id, title: &title, accent, mixer: m, sources: sources.clone() },
+                            crate::ui::mixer::ConsoleView { id, title: &title, accent, mixer: m, sources: sources.clone(), docked: false },
                             &learn,
                         );
                     });

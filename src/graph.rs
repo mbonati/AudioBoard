@@ -173,6 +173,9 @@ pub struct MixerNode {
     pub names: Vec<String>,
     /// The MixConsole window is open.
     pub window: bool,
+    /// The MixConsole sits in the dock under the board (a tab of its own)
+    /// rather than in a window.
+    pub docked: bool,
     /// The Console's shape (None: the Mixer).
     pub console: Option<Console>,
 }
@@ -1256,6 +1259,7 @@ impl Graph {
                 returns: Default::default(),
                 names: Vec::new(),
                 window: false,
+                docked: false,
                 console,
             }),
         });
@@ -2094,6 +2098,15 @@ impl Graph {
     pub fn toggle_mix_console(&mut self, id: NodeId) {
         if let Some(NodeKind::Mixer(m)) = self.node_mut(id).map(|n| &mut n.kind) {
             m.window = !m.window;
+        }
+    }
+
+    /// Puts a Mixer's MixConsole in the dock under the board, or back in a
+    /// window of its own; either way it is shown.
+    pub fn dock_mix_console(&mut self, id: NodeId, docked: bool) {
+        if let Some(NodeKind::Mixer(m)) = self.node_mut(id).map(|n| &mut n.kind) {
+            m.docked = docked;
+            m.window = true;
         }
     }
 

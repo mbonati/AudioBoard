@@ -98,6 +98,8 @@ pub struct Events {
     pub routed: bool,
     /// Open (or close) the MixConsole.
     pub toggle_window: bool,
+    /// Move the MixConsole into the dock (true) or out to a window (false).
+    pub dock: Option<bool>,
 }
 
 /// Which destinations a routing menu offers.
@@ -612,6 +614,8 @@ pub struct ConsoleView<'a> {
     pub mixer: &'a mut MixerNode,
     /// The colour and name of what is plugged into each input.
     pub sources: Vec<Option<(Color32, String)>>,
+    /// Drawn in the dock under the board (else in a window).
+    pub docked: bool,
 }
 
 /// Draws the MixConsole into `ui`.
@@ -623,16 +627,19 @@ pub fn console(ui: &mut egui::Ui, c: ConsoleView, learn: &super::learn::View) ->
         accent,
         mixer: m,
         sources,
+        docked,
     } = c;
     let params = m.params.clone();
     let count = params.count();
     if m.names.len() < count {
         m.names.resize(count, String::new());
     }
-    toolbar(ui, title, accent, &params, &mut events);
-    ui.add_space(8.0);
+    toolbar(ui, title, accent, &params, docked, &mut events);
+    ui.add_space(if docked { 4.0 } else { 8.0 });
     let hits = RefCell::new(Vec::new());
-    egui::ScrollArea::horizontal()
+    // Docked, the panel may be shorter than a strip: it scrolls both ways.
+    egui::ScrollArea::both()
+        .id_salt(("mixconsole-scroll", id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -691,7 +698,7 @@ pub fn console(ui: &mut egui::Ui, c: ConsoleView, learn: &super::learn::View) ->
 }
 
 /// The window's top row: the mixer's name and its channels.
-fn toolbar(ui: &mut egui::Ui, title: &str, accent: Color32, params: &MixerParams, events: &mut Events) {
+fn toolbar(ui: &mut egui::Ui, title: &str, accent: Color32, params: &MixerParams, docked: bool, events: &mut Events) {
     let count = params.count();
     ui.horizontal(|ui| {
         let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
@@ -722,6 +729,16 @@ fn toolbar(ui: &mut egui::Ui, title: &str, accent: Color32, params: &MixerParams
             .size(11.0)
             .color(theme::TEXT_DIM),
         );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (text, tip) = if docked {
+                ("Undock", "Move the MixConsole out to a window of its own")
+            } else {
+                ("Dock", "Dock the MixConsole under the board, as a tab")
+            };
+            if ui.button(text).on_hover_text(tip).clicked() {
+                events.dock = Some(!docked);
+            }
+        });
     });
 }
 

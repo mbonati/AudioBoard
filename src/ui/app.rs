@@ -149,6 +149,10 @@ pub struct AudioBoardApp {
     /// The song's dock, and what plays it.
     song_panel: SongPanel,
     show_song: bool,
+    /// The docked MixConsole shown (see `mix_dock`).
+    mix_tab: Option<NodeId>,
+    /// The docked MixConsoles last frame: one docked since comes to the front.
+    mix_dock_seen: Vec<NodeId>,
     player: Player,
     /// Where the song's reading of the MIDI stream is.
     song_midi: u32,
@@ -201,7 +205,7 @@ impl AudioBoardApp {
             .graph
             .nodes
             .iter()
-            .filter(|n| matches!(&n.kind, NodeKind::Mixer(m) if m.window))
+            .filter(|n| matches!(&n.kind, NodeKind::Mixer(m) if m.window && !m.docked))
             .map(|n| n.id)
             .collect();
         for id in open {
@@ -239,6 +243,7 @@ impl AudioBoardApp {
                                 accent,
                                 mixer: m,
                                 sources: sources.clone(),
+                                docked: false,
                             },
                             &learn,
                         )
@@ -246,19 +251,157 @@ impl AudioBoardApp {
                     .inner;
                 (events, closed)
             });
-            for change in changes {
-                super::learn::apply(&mut self.graph, change);
-            }
-            if let Some(n) = events.channels {
-                self.graph.set_mixer_channels(id, n, &self.audio);
-            }
-            if events.routed {
-                self.graph.resync(&self.audio);
-            }
-            if closed || events.toggle_window {
+            self.mix_console_events(id, events, changes);
+            if closed {
                 self.graph.toggle_mix_console(id);
             }
         }
+    }
+
+    /// What a MixConsole asked for, docked or in a window.
+    fn mix_console_events(&mut self, id: NodeId, events: super::mixer::Events, changes: Vec<super::learn::Change>) {
+        for change in changes {
+            super::learn::apply(&mut self.graph, change);
+        }
+        if let Some(n) = events.channels {
+            self.graph.set_mixer_channels(id, n, &self.audio);
+        }
+        if events.routed {
+            self.graph.resync(&self.audio);
+        }
+        if events.toggle_window {
+            self.graph.toggle_mix_console(id);
+        }
+        if let Some(docked) = events.dock {
+            self.graph.dock_mix_console(id, docked);
+            if docked {
+                self.mix_tab = Some(id);
+            }
+        }
+    }
+
+    /// The Mixers whose MixConsole is docked under the board, in board order.
+    fn docked_mixers(&self) -> Vec<NodeId> {
+        self.graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(&n.kind, NodeKind::Mixer(m) if m.window && m.docked))
+            .map(|n| n.id)
+            .collect()
+    }
+
+    /// The dock of MixConsoles under the board: a tab per docked Mixer, the
+    /// chosen one below. The same in the node view and the track view.
+    fn mix_dock(&mut self, ui: &mut Ui, docked: &[NodeId]) {
+        // A console docked (or opened) just now comes to the front.
+        for id in docked {
+            if !self.mix_dock_seen.contains(id) {
+                self.mix_tab = Some(*id);
+            }
+        }
+        self.mix_dock_seen = docked.to_vec();
+        let current = match self.mix_tab.filter(|t| docked.contains(t)) {
+            Some(t) => t,
+            None => docked[0],
+        };
+        self.mix_tab = Some(current);
+
+        // Tabs.
+        let mut close = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.label(RichText::new("MIXCONSOLE").size(9.5).strong().color(theme::TEXT_FAINT));
+            ui.add_space(8.0);
+            for &id in docked {
+                let Some(node) = self.graph.node(id) else {
+                    continue;
+                };
+                let on = id == current;
+                let (title, accent) = (node.title.clone(), node.accent);
+                let frame = Frame::NONE
+                    .fill(if on { theme::BG } else { theme::CONTROL })
+                    .stroke(Stroke::new(1.0, if on { accent } else { theme::PANEL_BORDER }))
+                    .corner_radius(egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 })
+                    .inner_margin(Margin::symmetric(8, 3));
+                let tab = frame
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3.5, accent);
+                            let text = RichText::new(&title)
+                                .size(11.0)
+                                .strong()
+                                .color(if on { theme::TEXT } else { theme::TEXT_DIM });
+                            let name = ui.add(egui::Label::new(text).sense(Sense::click()));
+                            let x = ui
+                                .add(egui::Label::new(RichText::new("×").size(12.0).color(theme::TEXT_FAINT)).sense(Sense::click()))
+                                .on_hover_text("Close this MixConsole");
+                            if x.clicked() {
+                                close = Some(id);
+                            }
+                            name
+                        })
+                        .inner
+                    });
+                let resp = tab.response.interact(Sense::click()).union(tab.inner);
+                if resp.clicked() && close.is_none() {
+                    self.mix_tab = Some(id);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button("Close all")
+                    .on_hover_text("Close every docked MixConsole")
+                    .clicked()
+                {
+                    for &id in docked {
+                        self.graph.toggle_mix_console(id);
+                    }
+                }
+            });
+        });
+        if let Some(id) = close {
+            self.graph.toggle_mix_console(id);
+            return;
+        }
+
+        // The chosen console.
+        let id = current;
+        let Some(node) = self.graph.node(id) else {
+            return;
+        };
+        let sources: Vec<Option<(egui::Color32, String)>> = (0..node.inputs().len())
+            .map(|port| {
+                let c = self.graph.cables.iter().find(|c| c.to.node == id && c.to.port == port)?;
+                let src = self.graph.node(c.from.node)?;
+                Some((src.accent, src.title.clone()))
+            })
+            .collect();
+        let (title, accent) = (node.title.clone(), node.accent);
+        let learn = super::learn::View::of(&self.graph);
+        let Some(NodeKind::Mixer(m)) = self.graph.node_mut(id).map(|n| &mut n.kind) else {
+            return;
+        };
+        let (events, changes) = Frame::NONE
+            .fill(theme::BG)
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                super::mixer::console(
+                    ui,
+                    super::mixer::ConsoleView {
+                        id,
+                        title: &title,
+                        accent,
+                        mixer: m,
+                        sources,
+                        docked: true,
+                    },
+                    &learn,
+                )
+            })
+            .inner;
+        self.mix_console_events(id, events, changes);
     }
 
     /// The app, its audio engine started: what the splash waits for (see
@@ -314,6 +457,8 @@ impl AudioBoardApp {
             show_monitor: true,
             song_panel: SongPanel::default(),
             show_song: false,
+            mix_tab: None,
+            mix_dock_seen: Vec::new(),
             player: Player::default(),
             song_midi,
             song_edited: (false, 0.0),
@@ -1811,6 +1956,18 @@ impl eframe::App for AudioBoardApp {
                 .resizable(false)
                 .frame(bar_frame(Margin::same(8)))
                 .show(ui, |ui| self.song_dock(ui, now));
+        }
+        let docked = self.docked_mixers();
+        if docked.is_empty() {
+            self.mix_dock_seen.clear();
+        } else {
+            Panel::bottom("mixdock")
+                .resizable(true)
+                .default_size(500.0)
+                .min_size(180.0)
+                .max_size(860.0)
+                .frame(bar_frame(Margin::symmetric(8, 6)))
+                .show(ui, |ui| self.mix_dock(ui, &docked));
         }
         if self.show_palette {
             let picked = Panel::left("palette")
