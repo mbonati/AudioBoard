@@ -29,6 +29,7 @@
       <a href="guide.html">Guide</a>
       <a href="architecture.html">Architecture</a>
       <a href="sdk.html">SDK</a>
+      <a href="releases.html">Releases</a>
       <a class="gh" href="https://github.com/mbonati/AudioBoard"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source</a>
     </nav>
   </div>
@@ -37,7 +38,7 @@
 <main id="main">
 <section class="page-hero">
   <div class="wrap">
-    <span class="label">Catalogue · 39 built-in nodes + plugins</span>
+    <span class="label">Catalogue · 40 built-in nodes + plugins</span>
     <h1>Every node, <span class="outline" style="--accent: var(--teal)">on the board.</span></h1>
     <p class="lead">Sources make sound, textures and effects shape it, MIDI nodes play and move it, mixers bring it home, and Iris turns it into pictures. Every cable is stereo; mono sources write the same signal to both sides. Click a node for its full description; every picture is its real panel, rendered from the app while the board plays.</p>
   </div>
@@ -45,8 +46,8 @@
 
 <div class="filters">
   <div class="wrap">
-    <button class="chip" data-filter="all" aria-pressed="true" style="--c: var(--text)"><i></i>All <small>41</small></button>
-    <button class="chip" data-filter="sources" aria-pressed="false" style="--c: var(--blue)"><i></i>Sources <small>15</small></button>
+    <button class="chip" data-filter="all" aria-pressed="true" style="--c: var(--text)"><i></i>All <small>42</small></button>
+    <button class="chip" data-filter="sources" aria-pressed="false" style="--c: var(--blue)"><i></i>Sources <small>16</small></button>
     <button class="chip" data-filter="texture" aria-pressed="false" style="--c: var(--teal)"><i></i>Texture <small>3</small></button>
     <button class="chip" data-filter="effects" aria-pressed="false" style="--c: var(--orange)"><i></i>Effects <small>8</small></button>
     <button class="chip" data-filter="midi" aria-pressed="false" style="--c: var(--violet)"><i></i>MIDI <small>2</small></button>
@@ -306,6 +307,20 @@
           <li><b>INPUT</b> picks the channel; <b>STEREO</b> takes it and the next as left and right, <b>MONO</b> puts it on both sides.</li>
           <li><b>GAIN</b> from −24 to +24 dB, with a meter per side marked at −18 and −6 dBFS.</li>
           <li>The input device is chosen in Settings and opens only while an Audio In node is on the board. The first time, macOS asks for permission to use the microphone.</li>
+        </ul>
+      </div>
+    </article>
+
+    <article class="card" id="node-metronome" tabindex="0" role="button" data-group="sources" data-group-label="Sources" data-name="Metronome" data-after="a click that follows the transport" data-shots="assets/shots/metronome.png" data-keys="click metronome beat accent headphones cue tempo" style="--accent: var(--blue)">
+      <div class="thumb"><img src="assets/shots/metronome.png" width="608" height="648" loading="lazy" alt="Metronome panel: 4/4 at 110 BPM in eighths, ACCENT on, four beat lights, the seven tones and the LEVEL, PITCH, DECAY, BEATS, SUBDIV and SUB LVL knobs"></div>
+      <div class="meta"><div class="row"><h3>Metronome</h3><span class="label">Click</span></div>
+        <p>A click on every beat of the board's transport, the bar's first accented, with subdivisions, in seven tones. Route it to the headphones only.</p></div>
+      <div class="more">
+        <ul>
+          <li><b>Tones</b> CLICK, BEEP, WOOD, BELL, RIM, HAT and CLAVE; PITCH ±12 semitones, DECAY.</li>
+          <li><b>BEATS</b> 1–16 per bar, <b>ACCENT</b> on the first; <b>SUBDIV</b> 2, 3 or 4 softer ticks per beat at <b>SUB LVL</b>.</li>
+          <li>Silent while stopped; the beat lights flash on each tick.</li>
+          <li><b>In the headphones.</b> Patch it into a Mixer channel and set the channel's TO to the headphones' outputs (Out 3–4): it leaves the main mix, and solo elsewhere doesn't silence it.</li>
         </ul>
       </div>
     </article>
@@ -733,23 +748,31 @@
     <p>Every mixer has an OUT and an AUX on its right edge. While OUT is unpatched, the mixer feeds the audio device; patch it into another mixer and it becomes a submix. AUX carries the sum of the channels' sends, taken after fader, pan and mute.</p>
   </header>
   <div class="cards">
-    <article class="card" id="node-mixer" tabindex="0" role="button" data-group="output" data-group-label="Output" data-name="Mixer" data-after="4 channels" data-shots="assets/shots/mixer.png" data-keys="fader pan aux send master" style="--accent: var(--amber)">
-      <div class="thumb"><img src="assets/shots/mixer.png" width="936" height="676" loading="lazy" alt="Mixer panel"></div>
-      <div class="meta"><div class="row"><h3>Mixer</h3><span class="label">4 channels</span></div>
-        <p>A volume fader, pan, an AUX send, Mute, Solo and a meter per channel; a master bus and an AUX bus.</p></div>
+    <article class="card" id="node-mixer" tabindex="0" role="button" data-group="output" data-group-label="Output" data-name="Mixer" data-after="in the manner of Cubase's MixConsole and Logic's mixer" data-shots="assets/shots/mixer.png|CARD,assets/shots/mixconsole.png|MIXCONSOLE" data-keys="fader pan aux send return group bus master mixconsole dock cubase logic outputs headphones cue trim polarity" style="--accent: var(--amber)">
+      <div class="thumb"><img src="assets/shots/mixer.png" width="1096" height="1056" loading="lazy" alt="Mixer card: five channels (Pad, Drums, Perc, Bass, Click) with pan, sends A–D, faders and destinations (Main, Grp 1, Out 3–4), the FX sends and returns, and the master row"></div>
+      <div class="meta"><div class="row"><h3>Mixer</h3><span class="label">1–24 channels</span></div>
+        <p>A mixing desk: channels added as you need them, four FX sends and returns, four groups, and outputs of their own on a multi-channel interface. The MixConsole shows it as DAW strips, in a window or docked under the board.</p></div>
       <div class="more">
+        <table><tr><th>Part</th><th>What it does</th></tr>
+          <tr><td>CHANNEL</td><td>TRIM ±24 dB · Ø polarity · pan · M · S · fader and meter · name</td></tr>
+          <tr><td>SENDS</td><td>A–D per channel, PRE or post fader · send master · SEND A–D ports · ALSO TO an output pair</td></tr>
+          <tr><td>RETURNS</td><td>RET A–D inputs · level · pan · mute · destination</td></tr>
+          <tr><td>GROUPS</td><td>four buses · fader · pan · mute · meters · to main or to outputs</td></tr>
+          <tr><td>TO</td><td>Main · Group 1–4 · Out 3–4, 5–6… (only the pairs the device has)</td></tr>
+          <tr><td>MASTER</td><td>MUTE · MONO · fader · L/R meters · clip light</td></tr></table>
         <ul>
-          <li>Pan works as a stereo balance: both sides at unity in the centre, so a centred channel keeps its level.</li>
-          <li>The master bus has MUTE (silencing the main mix only; AUX sends keep playing), L/R meters and a clip indicator.</li>
-          <li>A dry mix plus an effects layer: turn up AUX on the tracks you want effected, patch AUX into a Reverb and the Reverb into a second mixer.</li>
-          <li>A source at −6 dBFS through a fresh mixer reaches the device at −6 dBFS.</li>
+          <li><b>Channels.</b> + and − (or + Channel in the MixConsole) add and remove them, from 1 to 24; only the removed channels' cables go.</li>
+          <li><b>FX loop on one mixer.</b> SEND A into a Reverb, the Reverb into RET A: allowed, since sends and returns are separate stages inside. A real loop (OUT into its own channel) is still refused.</li>
+          <li><b>Separate outputs.</b> A channel sent to an output pair leaves the main mix and isn't silenced by solo: a click or a cue mix for the headphones.</li>
+          <li><b>MixConsole.</b> Coloured strips with sends, trim, pan, M/S, a long fader on a dB scale, stereo meters with clip lights and level and peak readouts. <b>Dock</b> puts it under the board in the node and track views, a tab per Mixer; <b>Undock</b> takes it back to a window.</li>
+          <li>Every control can be bound to a controller with MIDI learn. Pan is a stereo balance, and a source at −6 dBFS through a fresh mixer reaches the device at −6 dBFS.</li>
         </ul>
       </div>
     </article>
     <article class="card" id="node-console" tabindex="0" role="button" data-group="output" data-group-label="Output" data-name="Console" data-after="12 or 24 channels" data-shots="assets/shots/console.png" data-keys="mixer desk channels" style="--accent: var(--amber)">
       <div class="thumb"><img src="assets/shots/console.png" width="1660" height="796" loading="lazy" alt="Console panel"></div>
       <div class="meta"><div class="row"><h3>Console</h3><span class="label">12 or 24 channels</span></div>
-        <p>The same mixer, larger, in two shapes: strips side by side like a desk, or stacked as rows.</p></div>
+        <p>A larger mixer with an AUX send per channel, in two shapes: strips side by side like a desk, or stacked as rows.</p></div>
       <div class="more">
         <ul>
           <li><b>H</b> lays the strips side by side with vertical faders; the inputs line the node's top edge and their cables drop in from above.</li>
@@ -824,7 +847,7 @@
       <p class="dim" style="margin-top: 12px">A node-based modular synthesizer in Rust. Built with egui and eframe, cpal, midir and vst3-host. Every panel on this site is rendered from the app.</p>
     </div>
     <nav aria-label="Footer">
-      <a href="index.html">Home</a><a href="nodes.html">Nodes</a><a href="guide.html">Guide</a><a href="architecture.html">Architecture</a><a href="sdk.html">SDK</a><a href="https://github.com/mbonati/AudioBoard">Source</a>
+      <a href="index.html">Home</a><a href="nodes.html">Nodes</a><a href="guide.html">Guide</a><a href="architecture.html">Architecture</a><a href="sdk.html">SDK</a><a href="releases.html">Releases</a><a href="https://github.com/mbonati/AudioBoard">Source</a>
     </nav>
   </div>
 </footer>

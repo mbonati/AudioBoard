@@ -2439,7 +2439,7 @@ fn palette_categories_fold() {
         !shows(&texts, "Oscillator") && shows(&texts, "SOURCES"),
         "folded"
     );
-    assert!(shows(&texts, "15"), "a folded category shows its count");
+    assert!(shows(&texts, "16"), "a folded category shows its count");
     assert!(shows(&texts, "Reverb"), "the others stay open");
 
     // Searching opens what matches; clearing it folds it again.
@@ -13278,7 +13278,7 @@ mod track_view {
         assert!(map.tags(&g, magma).iter().any(|t| t.text == "SC ◂ SIBYL 1"));
         assert!(map.tags(&g, synth).iter().any(|t| t.text == "▸ MAGMA 1 · SC"));
         assert!(map.tags(&g, cc).iter().any(|t| t.text.starts_with("MAP ▸ REVERB 1")));
-        assert!(map.tags(&g, mixer).iter().any(|t| t.text == "AUX ▸ REVERB 1"));
+        assert!(map.tags(&g, mixer).iter().any(|t| t.text == "SEND A ▸ REVERB 1"));
         // Unrouted: a source, and an effect fed by nothing.
         let lone = map.find(TrackKey::Node(drone)).unwrap();
         assert_eq!((lone.input, lone.dest), (Input::Source, None));
@@ -14403,4 +14403,191 @@ fn several_cores_render_the_same_samples_as_one() {
         .zip(&many)
         .position(|(a, b)| a.to_bits() != b.to_bits());
     assert_eq!(differ, None, "several cores differ from one");
+}
+
+/// The Mixer's buses, sends, returns, hardware outputs, and MIDI learn.
+mod mixer_buses {
+    use super::*;
+    use crate::audio::params::{FADER_UNITY, route};
+    use crate::graph::{ParamRef, RETURN_PORT, Target};
+
+    /// Renders `frames` on a device with `channels` outputs; the peak of
+    /// each channel.
+    fn render_wide(e: &mut Engine, frames: usize, channels: usize) -> Vec<f32> {
+        let mut buf = vec![0.0f32; frames * channels];
+        for chunk in buf.chunks_mut(channels * 256) {
+            e.render(chunk, channels);
+        }
+        (0..channels)
+            .map(|c| {
+                buf.iter()
+                    .skip(c)
+                    .step_by(channels)
+                    .fold(0.0f32, |m, s| m.max(s.abs()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_fx_send_comes_back_on_the_same_mixers_return() {
+        let (mut g, a, mut e) = setup();
+        let x = source(&mut g, &a);
+        let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+        let fx = g.add_module(ModuleKind::Filter, pos2(0.0, 0.0), &a);
+        assert!(g.connect(port(x, 0), port(mix, 0), &a));
+        let p = mixer_params(&g, mix);
+        // The channel itself silent; send B taken before its fader.
+        p.fader[0].set(0.0);
+        p.send(1)[0].set(FADER_UNITY);
+        p.pre[1][0].store(true, Ordering::Relaxed);
+        assert!(render(&mut e, 9600).0 < 1e-4, "nothing comes back yet");
+        assert!(g.connect(port(mix, 2), port(fx, 0), &a), "SEND B → effect");
+        assert!(
+            g.connect(port(fx, 0), port(mix, RETURN_PORT + 1), &a),
+            "effect → RETURN B of the same mixer: no loop"
+        );
+        render(&mut e, 4800);
+        assert!(render(&mut e, 9600).0 > 0.02, "heard through the return");
+        // The return's own fader and mute.
+        p.returns[1].mute.store(true, Ordering::Relaxed);
+        render(&mut e, 4800);
+        assert!(render(&mut e, 9600).0 < 1e-4);
+        // A real loop is still refused: OUT into one of its own channels.
+        assert!(!g.connect(port(mix, 0), port(mix, 1), &a));
+        assert!(g.would_loop(port(mix, 0), port(fx, 0)));
+    }
+
+    #[test]
+    fn channels_go_through_groups_and_to_output_pairs_of_their_own() {
+        let (mut g, a, mut e) = setup();
+        let x = source(&mut g, &a);
+        let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+        g.connect(port(x, 0), port(mix, 0), &a);
+        let p = mixer_params(&g, mix);
+        let main = render_wide(&mut e, 9600, 4);
+        assert!(main[0] > 0.05 && main[2] < 1e-6, "main mix on 1–2: {main:?}");
+
+        // Through group 2, then muting it.
+        p.route[0].store(route::GROUP + 1, Ordering::Relaxed);
+        g.resync(&a);
+        render_wide(&mut e, 4800, 4);
+        assert!(render_wide(&mut e, 9600, 4)[0] > 0.05, "a group feeds the main mix");
+        p.groups[1].mute.store(true, Ordering::Relaxed);
+        render_wide(&mut e, 4800, 4);
+        assert!(render_wide(&mut e, 9600, 4)[0] < 1e-4, "group muted");
+
+        // Straight to outputs 3–4 (a click for the headphones): not in the main mix.
+        p.route[0].store(route::HW + 1, Ordering::Relaxed);
+        g.resync(&a);
+        render_wide(&mut e, 4800, 4);
+        let out = render_wide(&mut e, 9600, 4);
+        assert!(out[0] < 1e-6 && out[1] < 1e-6, "not on 1–2: {out:?}");
+        assert!(out[2] > 0.05 && out[3] > 0.05, "on 3–4: {out:?}");
+        // Soloing another channel doesn't silence a direct out.
+        p.solo[1].store(true, Ordering::Relaxed);
+        assert!(render_wide(&mut e, 9600, 4)[2] > 0.05);
+
+        // A cue mix: send D before the fader, also to 3–4.
+        p.solo[1].store(false, Ordering::Relaxed);
+        p.route[0].store(route::MAIN, Ordering::Relaxed);
+        p.fader[0].set(0.0);
+        p.send(3)[0].set(FADER_UNITY);
+        p.pre[3][0].store(true, Ordering::Relaxed);
+        p.send_route[3].store(route::HW + 1, Ordering::Relaxed);
+        g.resync(&a);
+        render_wide(&mut e, 4800, 4);
+        let out = render_wide(&mut e, 9600, 4);
+        assert!(out[0] < 1e-4 && out[2] > 0.05, "cue only: {out:?}");
+    }
+
+    #[test]
+    fn channels_are_added_and_removed() {
+        let (mut g, a, _e) = setup();
+        let x = source(&mut g, &a);
+        let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+        let ports = |g: &Graph| g.node(mix).unwrap().input_ports();
+        assert_eq!(ports(&g).len(), 4 + 4, "4 channels and 4 returns");
+        g.set_mixer_channels(mix, 9, &a);
+        assert!(ports(&g).contains(&8));
+        assert!(g.connect(port(x, 0), port(mix, 8), &a));
+        let ret = g.add_osc(pos2(0.0, 0.0), &a);
+        assert!(g.connect(port(ret, 0), port(mix, RETURN_PORT), &a));
+        g.set_mixer_channels(mix, 4, &a);
+        assert!(!ports(&g).contains(&8));
+        assert_eq!(g.cables.len(), 1, "channel 9's cable went, the return's stayed");
+    }
+
+    #[test]
+    fn mixer_settings_and_midi_learn_survive_a_project() {
+        use crate::project;
+        let (mut g, a, _e) = setup();
+        let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+        g.set_mixer_channels(mix, 6, &a);
+        let p = mixer_params(&g, mix);
+        p.trim[5].set(-6.0);
+        p.phase[2].store(true, Ordering::Relaxed);
+        p.send(2)[1].set(0.4);
+        p.pre[2][1].store(true, Ordering::Relaxed);
+        p.route[3].store(route::GROUP + 2, Ordering::Relaxed);
+        p.route[4].store(route::HW + 2, Ordering::Relaxed);
+        p.send_route[1].store(route::HW + 1, Ordering::Relaxed);
+        p.groups[2].fader.set(0.3);
+        p.returns[0].pan.set(-0.5);
+        p.master_mono.store(true, Ordering::Relaxed);
+        p.send_master(3).set(0.2);
+        if let Some(NodeKind::Mixer(m)) = g.node_mut(mix).map(|n| &mut n.kind) {
+            m.names = vec!["Kick".into(), String::new(), "Click".into()];
+        }
+        g.bind(1, 7, Target { node: mix, param: ParamRef::Master });
+        g.bind(3, 20, Target { node: mix, param: ParamRef::Send(2, 1) });
+        g.bind(1, 21, Target { node: mix, param: ParamRef::Group(2) });
+
+        let dir = TempDir::new("mixer");
+        let path = dir.0.join("mix.audioboard");
+        let saved = project::snapshot(&g);
+        project::save_project(&path, &saved).unwrap();
+        let (mut h, b, _e2) = setup();
+        let loaded = project::load_project(&path).unwrap();
+        assert_eq!(project::restore(&mut h, &loaded, &b), 0);
+        assert_eq!(project::snapshot(&h), saved, "everything survives");
+        assert_eq!(h.midi_map.len(), 3);
+        let id = h.nodes[0].id;
+        let q = mixer_params(&h, id);
+        assert_eq!(q.count(), 6);
+        assert_eq!(q.route[4].load(Ordering::Relaxed), route::HW + 2);
+        assert!(h.binding(Target { node: id, param: ParamRef::Send(2, 1) }).is_some());
+    }
+
+    #[test]
+    fn midi_learn_binds_the_next_controller_moved() {
+        let (mut g, a, _e) = setup();
+        let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+        let fader = Target { node: mix, param: ParamRef::Fader(2) };
+        let p = mixer_params(&g, mix);
+        g.learn.on = true;
+        g.learn.armed = Some((fader, None));
+        g.update_midi(&a.midi);
+        a.midi.handle(&[0xB1, 74, 64]); // CC 74, channel 2
+        g.update_midi(&a.midi);
+        assert_eq!(g.learn.armed, None, "bound");
+        let b = g.binding(fader).copied().unwrap();
+        assert_eq!((b.channel, b.cc), (2, 74));
+        // The control moves with the controller from now on.
+        a.midi.handle(&[0xB1, 74, 0]);
+        g.update_midi(&a.midi);
+        assert_eq!(p.fader[2].get(), 0.0);
+        a.midi.handle(&[0xB1, 74, 127]);
+        g.update_midi(&a.midi);
+        assert_eq!(p.fader[2].get(), 1.0);
+        // The same controller learnt elsewhere moves only that control.
+        let pan = Target { node: mix, param: ParamRef::Pan(0) };
+        g.bind(2, 74, pan);
+        assert_eq!(g.midi_map.len(), 1);
+        g.unbind(pan);
+        assert!(g.midi_map.is_empty());
+        // Removing the node forgets its bindings.
+        g.bind(2, 74, fader);
+        g.remove_node(mix, &a);
+        assert!(g.midi_map.is_empty());
+    }
 }

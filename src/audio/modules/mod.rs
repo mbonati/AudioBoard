@@ -20,6 +20,7 @@ pub mod iris;
 pub mod larsen;
 pub mod looper;
 pub mod magma;
+pub mod metronome;
 pub mod midi_cc;
 pub mod midi_in;
 pub mod midi_note;
@@ -95,12 +96,13 @@ pub enum ModuleKind {
     Quartz,
     Stormo,
     Stems,
+    Metronome,
     /// A node from a node plugin (see `audio::node_plugin`).
     Ext(super::node_plugin::ExtId),
 }
 
 impl ModuleKind {
-    pub const ALL: [ModuleKind; 36] = [
+    pub const ALL: [ModuleKind; 37] = [
         ModuleKind::Drone,
         ModuleKind::Aether,
         ModuleKind::Larsen,
@@ -137,6 +139,7 @@ impl ModuleKind {
         ModuleKind::Quartz,
         ModuleKind::Stormo,
         ModuleKind::Stems,
+        ModuleKind::Metronome,
     ];
 
     pub fn def(self) -> &'static ModuleDef {
@@ -177,6 +180,7 @@ impl ModuleKind {
             ModuleKind::Quartz => &quartz::DEF,
             ModuleKind::Stormo => &stormo::DEF,
             ModuleKind::Stems => &stems::DEF,
+            ModuleKind::Metronome => &metronome::DEF,
             ModuleKind::Ext(e) => super::node_plugin::ext(e).def,
         }
     }
@@ -253,6 +257,7 @@ impl ModuleKind {
             ModuleKind::Quartz => Box::new(quartz::Quartz::new(params, midi.clone(), sample_rate)),
             ModuleKind::Stormo => Box::new(stormo::Stormo::new(params, midi.clone(), sample_rate)),
             ModuleKind::Stems => Box::new(stems::Stems::new(params, sample_rate)),
+            ModuleKind::Metronome => Box::new(metronome::Metronome::new(params, sample_rate)),
             ModuleKind::Ext(e) => super::node_plugin::processor(e, params, sample_rate),
         }
     }

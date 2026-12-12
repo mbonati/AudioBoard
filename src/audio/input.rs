@@ -13,7 +13,7 @@ use super::engine::{BLOCK, Buf};
 use super::params::AtomicF32;
 
 /// Input channels an Audio In node can pick from.
-pub const MAX_CHANNELS: usize = 16;
+pub const MAX_CHANNELS: usize = 32;
 
 /// Frames the ring holds: about 0.7 s at 48 kHz, far more than the cushion.
 const RING: usize = 1 << 15;
