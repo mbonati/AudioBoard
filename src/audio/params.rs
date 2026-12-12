@@ -165,69 +165,298 @@ impl OscParams {
 // Mixer
 // ---------------------------------------------------------------------------
 
+/// Channels of a new Mixer (it grows to [`MIXER_MAX_CHANNELS`]).
 pub const MIXER_CHANNELS: usize = 4;
+/// The most channels a Mixer takes (the engine's inputs per node).
+pub const MIXER_MAX_CHANNELS: usize = 24;
 /// The Console's channels (it shows 12 or all 24).
 pub const CONSOLE_CHANNELS: usize = 24;
 
+/// Send buses (A is the AUX output of earlier versions).
+pub const SENDS: usize = 4;
+/// Group buses (subgroups) a channel can be routed to.
+pub const GROUPS: usize = 4;
+/// FX returns: stereo inputs that come back after the effects.
+pub const RETURNS: usize = 4;
+/// Distinct hardware output pairs one mixer can feed (besides the main
+/// output).
+pub const HW_SLOTS: usize = 8;
+
+/// Where a channel, group, return or send goes (`*.route`).
+pub mod route {
+    /// The main mix (for a send: only its own output port).
+    pub const MAIN: u32 = 0;
+    /// Group `g` (0-based): `GROUP + g`.
+    pub const GROUP: u32 = 1;
+    /// A hardware output pair: `HW + p`, `p` the pair (channels `2p`,
+    /// `2p + 1`, 0-based), straight to the device.
+    pub const HW: u32 = 256;
+
+    pub fn group(r: u32) -> Option<usize> {
+        (GROUP..GROUP + super::GROUPS as u32)
+            .contains(&r)
+            .then(|| (r - GROUP) as usize)
+    }
+
+    pub fn hw(r: u32) -> Option<usize> {
+        (r >= HW).then(|| (r - HW) as usize)
+    }
+}
+
 // FADER_UNITY and fader_gain (the fader law) come from the node SDK.
 
-/// A mixer's settings, for any number of channels. Each channel also sends
-/// (after its fader and pan) to the AUX output; sends and AUX use the fader
-/// law.
+/// A group bus or an FX return: a stereo strip of its own.
+pub struct BusStrip {
+    pub fader: AtomicF32,
+    pub pan: AtomicF32,
+    pub mute: AtomicBool,
+    /// See [`route`]: the main mix, a group (returns only) or a hardware pair.
+    pub route: AtomicU32,
+    pub meter: [AtomicF32; 2],
+}
+
+impl BusStrip {
+    fn new() -> Self {
+        Self {
+            fader: AtomicF32::new(FADER_UNITY),
+            pan: AtomicF32::new(0.0),
+            mute: AtomicBool::new(false),
+            route: AtomicU32::new(route::MAIN),
+            meter: std::array::from_fn(|_| AtomicF32::new(0.0)),
+        }
+    }
+
+    fn copy_from(&self, o: &Self) {
+        let r = Ordering::Relaxed;
+        self.fader.set(o.fader.get());
+        self.pan.set(o.pan.get());
+        self.mute.store(o.mute.load(r), r);
+        self.route.store(o.route.load(r), r);
+    }
+}
+
+/// A mixer's settings, for any number of channels (up to its capacity,
+/// [`MixerParams::channels`]; [`MixerParams::count`] are in use).
+///
+/// Each channel: input trim and phase, fader, pan, mute and solo, four
+/// sends (pre or post fader) and a destination: the main mix, a group or
+/// a hardware output pair. Sends A–D leave on their own ports (and,
+/// optionally, a hardware pair, e.g. a headphone cue mix); the FX returns
+/// come back on inputs of their own; groups and returns end in the main mix
+/// or on a hardware pair. Levels use the fader law.
 pub struct MixerParams {
     pub fader: Box<[AtomicF32]>,
     pub pan: Box<[AtomicF32]>,
     pub mute: Box<[AtomicBool]>,
     pub solo: Box<[AtomicBool]>,
+    /// Send A (the AUX send).
     pub aux: Box<[AtomicF32]>,
+    /// Sends B, C and D.
+    pub more_sends: [Box<[AtomicF32]>; SENDS - 1],
+    /// Each send taken before the fader (per send, per channel).
+    pub pre: [Box<[AtomicBool]>; SENDS],
+    /// Input gain in dB.
+    pub trim: Box<[AtomicF32]>,
+    /// Polarity inverted.
+    pub phase: Box<[AtomicBool]>,
+    /// Where each channel goes (see [`route`]).
+    pub route: Box<[AtomicU32]>,
+    /// Channels in use (the rest have no input port).
+    pub count: AtomicUsize,
     pub master: AtomicF32,
-    /// Silences the main output (the AUX output goes on).
+    /// Silences the main output (the sends go on).
     pub master_mute: AtomicBool,
+    /// The main output summed to mono.
+    pub master_mono: AtomicBool,
+    /// Send A's master (the AUX level).
     pub aux_master: AtomicF32,
+    /// Sends B–D's masters.
+    pub more_masters: [AtomicF32; SENDS - 1],
+    /// Each send's hardware pair too (see [`route`]: MAIN is none).
+    pub send_route: [AtomicU32; SENDS],
+    pub groups: [BusStrip; GROUPS],
+    pub returns: [BusStrip; RETURNS],
+    /// The hardware pairs in use, as the UI assigned them (pair + 1; 0:
+    /// free). Both stages of the mixer write slot `s` on output
+    /// `HW_PORT + s`, which the engine sends to that pair.
+    pub hw_slots: [AtomicU32; HW_SLOTS],
     pub ch_meter: Box<[AtomicF32]>,
     pub master_meter: [AtomicF32; 2],
     pub aux_meter: [AtomicF32; 2],
+    pub more_meters: [[AtomicF32; 2]; SENDS - 1],
 }
 
 impl MixerParams {
     pub fn new(channels: usize) -> Self {
         let each = |v: f32| (0..channels).map(|_| AtomicF32::new(v)).collect();
         let flags = || (0..channels).map(|_| AtomicBool::new(false)).collect();
+        let pair = || std::array::from_fn(|_| AtomicF32::new(0.0));
         Self {
             fader: each(FADER_UNITY),
             pan: each(0.0),
             mute: flags(),
             solo: flags(),
             aux: each(0.0),
+            more_sends: std::array::from_fn(|_| each(0.0)),
+            pre: std::array::from_fn(|_| flags()),
+            trim: each(0.0),
+            phase: flags(),
+            route: (0..channels).map(|_| AtomicU32::new(route::MAIN)).collect(),
+            count: AtomicUsize::new(channels),
             master: AtomicF32::new(FADER_UNITY),
             master_mute: AtomicBool::new(false),
+            master_mono: AtomicBool::new(false),
             aux_master: AtomicF32::new(FADER_UNITY),
+            more_masters: std::array::from_fn(|_| AtomicF32::new(FADER_UNITY)),
+            send_route: std::array::from_fn(|_| AtomicU32::new(route::MAIN)),
+            groups: std::array::from_fn(|_| BusStrip::new()),
+            returns: std::array::from_fn(|_| BusStrip::new()),
+            hw_slots: std::array::from_fn(|_| AtomicU32::new(0)),
             ch_meter: each(0.0),
-            master_meter: std::array::from_fn(|_| AtomicF32::new(0.0)),
-            aux_meter: std::array::from_fn(|_| AtomicF32::new(0.0)),
+            master_meter: pair(),
+            aux_meter: pair(),
+            more_meters: std::array::from_fn(|_| pair()),
         }
     }
 
+    /// Channels it can hold.
     pub fn channels(&self) -> usize {
         self.fader.len()
+    }
+
+    /// Channels in use.
+    pub fn count(&self) -> usize {
+        self.count.load(Ordering::Relaxed).clamp(1, self.channels())
+    }
+
+    pub fn set_count(&self, n: usize) {
+        self.count
+            .store(n.clamp(1, self.channels()), Ordering::Relaxed);
+    }
+
+    /// Send `s`'s level on each channel (0: A, the AUX send).
+    pub fn send(&self, s: usize) -> &[AtomicF32] {
+        if s == 0 {
+            &self.aux
+        } else {
+            &self.more_sends[s - 1]
+        }
+    }
+
+    /// Send `s`'s master level.
+    pub fn send_master(&self, s: usize) -> &AtomicF32 {
+        if s == 0 {
+            &self.aux_master
+        } else {
+            &self.more_masters[s - 1]
+        }
+    }
+
+    pub fn send_meter(&self, s: usize) -> &[AtomicF32; 2] {
+        if s == 0 {
+            &self.aux_meter
+        } else {
+            &self.more_meters[s - 1]
+        }
+    }
+
+    /// The hardware pairs any channel, send, group or return goes to.
+    pub fn hw_pairs(&self) -> Vec<usize> {
+        let r = Ordering::Relaxed;
+        let n = self.count();
+        let mut pairs: Vec<usize> = self.route[..n]
+            .iter()
+            .chain(&self.send_route)
+            .chain(self.groups.iter().map(|g| &g.route))
+            .chain(self.returns.iter().map(|g| &g.route))
+            .filter_map(|x| route::hw(x.load(r)))
+            .collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        pairs.truncate(HW_SLOTS);
+        pairs
+    }
+
+    /// Gives each hardware pair in use a slot (keeping the slots of those
+    /// already placed); returns `(slot, pair)` for every slot in use.
+    pub fn assign_hw(&self) -> Vec<(usize, usize)> {
+        let r = Ordering::Relaxed;
+        let wanted = self.hw_pairs();
+        let mut slots: [Option<usize>; HW_SLOTS] = std::array::from_fn(|s| {
+            let v = self.hw_slots[s].load(r);
+            (v > 0)
+                .then(|| v as usize - 1)
+                .filter(|p| wanted.contains(p))
+        });
+        for p in wanted {
+            if !slots.contains(&Some(p))
+                && let Some(free) = slots.iter().position(Option::is_none)
+            {
+                slots[free] = Some(p);
+            }
+        }
+        for (slot, v) in self.hw_slots.iter().zip(&slots) {
+            slot.store(v.map_or(0, |p| p as u32 + 1), r);
+        }
+        slots
+            .iter()
+            .enumerate()
+            .filter_map(|(s, p)| p.map(|p| (s, p)))
+            .collect()
+    }
+
+    /// The slot of hardware pair `pair`, if it has one.
+    #[inline]
+    pub fn hw_slot(&self, pair: usize) -> Option<usize> {
+        let want = pair as u32 + 1;
+        self.hw_slots
+            .iter()
+            .position(|s| s.load(Ordering::Relaxed) == want)
     }
 
     /// A new set with the same settings (duplicating a mixer).
     pub fn copy(&self) -> Self {
         let p = Self::new(self.channels());
-        let r = Ordering::Relaxed;
-        for ch in 0..self.channels() {
-            p.fader[ch].set(self.fader[ch].get());
-            p.pan[ch].set(self.pan[ch].get());
-            p.aux[ch].set(self.aux[ch].get());
-            p.mute[ch].store(self.mute[ch].load(r), r);
-            p.solo[ch].store(self.solo[ch].load(r), r);
-        }
-        p.master.set(self.master.get());
-        p.master_mute.store(self.master_mute.load(r), r);
-        p.aux_master.set(self.aux_master.get());
+        p.copy_from(self);
         p
     }
+
+    /// Takes `o`'s settings (as many channels as both have).
+    pub fn copy_from(&self, o: &Self) {
+        let r = Ordering::Relaxed;
+        for ch in 0..self.channels().min(o.channels()) {
+            p_set(&self.fader[ch], &o.fader[ch]);
+            p_set(&self.pan[ch], &o.pan[ch]);
+            p_set(&self.trim[ch], &o.trim[ch]);
+            for s in 0..SENDS {
+                p_set(&self.send(s)[ch], &o.send(s)[ch]);
+                self.pre[s][ch].store(o.pre[s][ch].load(r), r);
+            }
+            self.mute[ch].store(o.mute[ch].load(r), r);
+            self.solo[ch].store(o.solo[ch].load(r), r);
+            self.phase[ch].store(o.phase[ch].load(r), r);
+            self.route[ch].store(o.route[ch].load(r), r);
+        }
+        self.set_count(o.count());
+        self.master.set(o.master.get());
+        self.master_mute.store(o.master_mute.load(r), r);
+        self.master_mono.store(o.master_mono.load(r), r);
+        for s in 0..SENDS {
+            p_set(self.send_master(s), o.send_master(s));
+            self.send_route[s].store(o.send_route[s].load(r), r);
+        }
+        for (a, b) in self.groups.iter().zip(&o.groups) {
+            a.copy_from(b);
+        }
+        for (a, b) in self.returns.iter().zip(&o.returns) {
+            a.copy_from(b);
+        }
+        self.assign_hw();
+    }
+}
+
+fn p_set(to: &AtomicF32, from: &AtomicF32) {
+    to.set(from.get());
 }
 
 // ---------------------------------------------------------------------------

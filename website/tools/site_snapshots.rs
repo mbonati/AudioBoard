@@ -422,6 +422,122 @@ mod site_snap {
         save(name, &img, w, (cx, cy, cw, ch));
     }
 
+    /// A small session on the Mixer (README, "Mixer"): a pad, drums and
+    /// percussion in group 1, a bass, and a click on output pair 3–4; send A
+    /// into a Reverb and send B into a Delay, both back on their returns, and
+    /// send D a pre-fader headphone mix on 3–4.
+    fn mixer_session() -> (Scene, NodeId) {
+        use crate::audio::params::{FADER_UNITY, route};
+        use crate::graph::RETURN_PORT;
+        let mut s = scene(110.0);
+        crate::ui::mixer::set_device_channels(8);
+        let id = s.g.add_mixer(pos2(0.0, 0.0), &s.a);
+        s.g.set_mixer_channels(id, 5, &s.a);
+        let pad = feeder(&mut s, ModuleKind::Vesper, -420.0);
+        let drums = feeder(&mut s, ModuleKind::Pops, -60.0);
+        let perc = feeder(&mut s, ModuleKind::Fjord, 300.0);
+        let bass = feeder(&mut s, ModuleKind::Drone, 700.0);
+        let click = feeder(&mut s, ModuleKind::Metronome, 1000.0);
+        let verb = add(&mut s, ModuleKind::Reverb, 900.0, -300.0);
+        let echo = add(&mut s, ModuleKind::Delay, 900.0, 200.0);
+        for (ch, src) in [pad, drums, perc, bass, click].into_iter().enumerate() {
+            link(&mut s, src, 0, id, ch);
+        }
+        link(&mut s, id, 1, verb, 0);
+        link(&mut s, verb, 0, id, RETURN_PORT);
+        link(&mut s, id, 2, echo, 0);
+        link(&mut s, echo, 0, id, RETURN_PORT + 1);
+        let p = mixer_params(&s.g, id);
+        let set = |a: &crate::audio::params::AtomicF32, v: f32| a.set(v);
+        for (ch, fader, pan, a, b) in [
+            (0, 0.66, -0.25, 0.7, 0.3),
+            (1, FADER_UNITY, 0.0, 0.1, 0.0),
+            (2, 0.6, 0.35, 0.45, 0.55),
+            (3, 0.62, 0.0, 0.0, 0.0),
+            (4, 0.58, 0.0, 0.0, 0.0),
+        ] {
+            set(&p.fader[ch], fader);
+            set(&p.pan[ch], pan);
+            set(&p.send(0)[ch], a);
+            set(&p.send(1)[ch], b);
+        }
+        // A headphone mix: drums and bass before their faders, on 3–4.
+        for ch in [1, 3, 4] {
+            set(&p.send(3)[ch], FADER_UNITY);
+            p.pre[3][ch].store(true, Ordering::Relaxed);
+        }
+        p.send_route[3].store(route::HW + 1, Ordering::Relaxed);
+        p.route[1].store(route::GROUP, Ordering::Relaxed);
+        p.route[2].store(route::GROUP, Ordering::Relaxed);
+        p.route[4].store(route::HW + 1, Ordering::Relaxed);
+        p.trim[3].set(3.0);
+        set(&p.returns[0].fader, 0.7);
+        set(&p.returns[1].fader, 0.6);
+        set(&p.returns[1].pan, 0.2);
+        set(&p.groups[0].fader, 0.72);
+        if let Some(NodeKind::Mixer(m)) = s.g.node_mut(id).map(|n| &mut n.kind) {
+            m.names = ["Pad", "Drums", "Perc", "Bass", "Click"].map(String::from).to_vec();
+        }
+        s.g.resync(&s.a);
+        arrange(&mut s);
+        (s, id)
+    }
+
+    /// A Mixer's MixConsole window, as `AudioBoardApp::mix_consoles` draws it.
+    fn shoot_mixconsole(s: &mut Scene, id: NodeId, size: Vec2, ppp: f32, frames: usize) -> (Vec<[f32; 3]>, usize, usize) {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.set_pixels_per_point(ppp);
+        ctx.options_mut(|o| o.warn_on_id_clash = false);
+        #[cfg(debug_assertions)]
+        ctx.all_styles_mut(|st| st.debug.warn_if_rect_changes_id = false);
+        let mut texs = HashMap::new();
+        let mut prims = Vec::new();
+        for f in 0..frames {
+            render_buf(&mut s.e, 800);
+            for node in &mut s.g.nodes {
+                node.update_meters(1.0 / 60.0);
+            }
+            let node = s.g.node(id).unwrap();
+            let sources: Vec<Option<(Color32, String)>> = (0..node.inputs().len())
+                .map(|port| {
+                    let c = s.g.cables.iter().find(|c| c.to.node == id && c.to.port == port)?;
+                    let src = s.g.node(c.from.node)?;
+                    Some((src.accent, src.title.clone()))
+                })
+                .collect();
+            let (title, accent) = (node.title.clone(), node.accent);
+            let learn = crate::ui::learn::View::of(&s.g);
+            let Some(NodeKind::Mixer(m)) = s.g.node_mut(id).map(|n| &mut n.kind) else {
+                unreachable!()
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(f as f64 / 60.0),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(theme::BG).inner_margin(egui::Margin::same(10)))
+                    .show(ui, |ui| {
+                        crate::ui::mixer::console(
+                            ui,
+                            crate::ui::mixer::ConsoleView { id, title: &title, accent, mixer: m, sources: sources.clone() },
+                            &learn,
+                        );
+                    });
+            });
+            apply(&mut texs, &out.textures_delta);
+            out.textures_delta.clear();
+            if f + 1 == frames {
+                prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+            }
+        }
+        let w = (size.x * ppp).round() as usize;
+        let h = (size.y * ppp).round() as usize;
+        (raster(&prims, &texs, w, h, ppp), w, h)
+    }
+
     fn full_shot(name: &str, frames: usize, s: &mut Scene, size: Vec2, ppp: f32) {
         let (img, w, h) = shoot(s, size, ppp, frames, |_, _| {});
         save(name, &img, w, (0, 0, w, h));
@@ -1045,13 +1161,19 @@ mod site_snap {
 
         // --- Output -------------------------------------------------------
         if want("mixer") {
-            let mut s = scene(110.0);
-            let id = s.g.add_mixer(pos2(0.0, 0.0), &s.a);
-            let a = feeder(&mut s, ModuleKind::Drone, -120.0);
-            let b = feeder(&mut s, ModuleKind::Pops, 160.0);
-            link(&mut s, a, 0, id, 0);
-            link(&mut s, b, 0, id, 1);
+            let (mut s, id) = mixer_session();
             node_shot("mixer", FRAMES, &mut s, id);
+        }
+        if want("mixconsole") {
+            let (mut s, id) = mixer_session();
+            let (img, w, h) = shoot_mixconsole(&mut s, id, vec2(1880.0, 790.0), PPP, 150);
+            save("mixconsole", &img, w, (0, 0, w, h));
+        }
+        if want("metronome") {
+            let mut s = scene(110.0);
+            let id = add(&mut s, ModuleKind::Metronome, 0.0, 0.0);
+            module_params(&s.g, id).set(md::metronome::SUBDIV, 2.0);
+            node_shot("metronome", 100, &mut s, id);
         }
         if want("console") {
             let mut s = scene(110.0);

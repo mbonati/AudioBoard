@@ -195,6 +195,72 @@ pub struct AudioBoardApp {
 }
 
 impl AudioBoardApp {
+    /// Each open MixConsole, in a window of its own.
+    fn mix_consoles(&mut self, ctx: &egui::Context) {
+        let open: Vec<NodeId> = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(&n.kind, NodeKind::Mixer(m) if m.window))
+            .map(|n| n.id)
+            .collect();
+        for id in open {
+            // What feeds each input, as the canvas shows it.
+            let Some(node) = self.graph.node(id) else {
+                continue;
+            };
+            let sources: Vec<Option<(egui::Color32, String)>> = (0..node.inputs().len())
+                .map(|port| {
+                    let c = self.graph.cables.iter().find(|c| c.to.node == id && c.to.port == port)?;
+                    let src = self.graph.node(c.from.node)?;
+                    Some((src.accent, src.title.clone()))
+                })
+                .collect();
+            let (title, accent) = (node.title.clone(), node.accent);
+            let viewport = egui::ViewportId::from_hash_of(("mixconsole", id));
+            let builder = egui::ViewportBuilder::default()
+                .with_title(format!("AudioBoard · {title} · MixConsole"))
+                .with_inner_size([1180.0, 790.0])
+                .with_min_inner_size([480.0, 420.0]);
+            let learn = super::learn::View::of(&self.graph);
+            let Some(NodeKind::Mixer(m)) = self.graph.node_mut(id).map(|n| &mut n.kind) else {
+                continue;
+            };
+            let ((events, changes), closed) = ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+                let closed = ui.input(|i| i.viewport().close_requested());
+                let events = CentralPanel::default()
+                    .frame(Frame::NONE.fill(theme::BG).inner_margin(Margin::same(10)))
+                    .show(ui, |ui| {
+                        super::mixer::console(
+                            ui,
+                            super::mixer::ConsoleView {
+                                id,
+                                title: &title,
+                                accent,
+                                mixer: m,
+                                sources: sources.clone(),
+                            },
+                            &learn,
+                        )
+                    })
+                    .inner;
+                (events, closed)
+            });
+            for change in changes {
+                super::learn::apply(&mut self.graph, change);
+            }
+            if let Some(n) = events.channels {
+                self.graph.set_mixer_channels(id, n, &self.audio);
+            }
+            if events.routed {
+                self.graph.resync(&self.audio);
+            }
+            if closed || events.toggle_window {
+                self.graph.toggle_mix_console(id);
+            }
+        }
+    }
+
     /// The app, its audio engine started: what the splash waits for (see
     /// `launch`, which also sets the theme and fonts).
     pub fn new(#[cfg(target_os = "macos")] window: Option<super::macos::NativeWindow>) -> Self {
@@ -1065,6 +1131,29 @@ impl AudioBoardApp {
                     self.show_song = !self.show_song;
                 }
                 ui.add_space(6.0);
+                let learning = self.graph.learn.on;
+                let bound = self.graph.midi_map.len();
+                let text = if bound > 0 {
+                    format!("MIDI LEARN · {bound}")
+                } else {
+                    "MIDI LEARN".to_owned()
+                };
+                let col = if learning { theme::INSET } else { theme::TEXT_DIM };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(text).size(10.5).strong().color(col))
+                            .fill(if learning { theme::ACCENT } else { theme::CONTROL })
+                            .corner_radius(4.0),
+                    )
+                    .on_hover_text(
+                        "Bind any knob, fader or button to a controller: click it, then move a control on your MIDI device. Saved with the project.",
+                    )
+                    .clicked()
+                {
+                    self.graph.learn.on = !learning;
+                    self.graph.learn.armed = None;
+                }
+                ui.add_space(6.0);
                 if icon_button(ui, Icon::Monitor, self.show_monitor)
                     .on_hover_text(if self.show_monitor {
                         "Hide analyzers"
@@ -1440,6 +1529,7 @@ impl AudioBoardApp {
     }
 }
 
+
 impl AudioBoardApp {
     /// Status bar, right to left: buffer size and latency (click to
     /// change), sample rate, DSP load with its recent peak, and dropouts.
@@ -1676,6 +1766,8 @@ impl eframe::App for AudioBoardApp {
         for node in &mut self.graph.nodes {
             node.update_meters(dt);
         }
+        super::mixer::set_device_channels(self.audio.info.channels);
+        self.mix_consoles(ui.ctx());
         if ui.memory(|m| m.focused().is_none()) {
             if ui.input(|i| i.key_pressed(Key::Space)) {
                 self.transport_pressed(now);

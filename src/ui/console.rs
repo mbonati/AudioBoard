@@ -424,7 +424,7 @@ fn horizontal(
             v.r(cx - 16.0, f0, cx - 2.0, f1),
             true,
         );
-        let meters = if aux { &m.aux } else { &m.master };
+        let meters = if aux { &m.sends[0] } else { &m.master };
         for (i, meter) in meters.iter().enumerate() {
             let mx = cx + 4.0 + 6.0 * i as f32;
             vmeter(v.painter, v.r(mx, f0, mx + 4.0, f1), meter, z);
@@ -583,7 +583,7 @@ fn vertical(
             v.r(f0, cy - 6.0, f1, cy + 6.0),
             false,
         );
-        let meters = if aux { &m.aux } else { &m.master };
+        let meters = if aux { &m.sends[0] } else { &m.master };
         for (i, meter) in meters.iter().enumerate() {
             let y = cy + 9.0 + 6.0 * i as f32;
             hmeter(v.painter, v.r(f0, y, f1, y + 3.0), meter, z);

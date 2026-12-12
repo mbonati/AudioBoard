@@ -66,6 +66,8 @@ enum Act {
     Route(TrackKey, Option<PortRef>),
     Add(AddAt, AddChoice),
     SetConsole(NodeId, Console),
+    /// What a Mixer's panel asks for (see `mixer::Events`).
+    Mixer(NodeId, super::mixer::Events),
     ToggleEditor(NodeId),
 }
 
@@ -1013,6 +1015,17 @@ impl TrackView {
                         graph.set_console(id, shape, audio);
                     }
                 }
+                Act::Mixer(id, ev) => {
+                    if let Some(n) = ev.channels {
+                        graph.set_mixer_channels(id, n, audio);
+                    }
+                    if ev.routed {
+                        graph.resync(audio);
+                    }
+                    if ev.toggle_window {
+                        graph.toggle_mix_console(id);
+                    }
+                }
                 Act::ToggleEditor(id) => {
                     if let Some(NodeKind::Plugin(p)) = graph.node_mut(id).map(|n| &mut n.kind) {
                         #[cfg(target_os = "macos")]
@@ -1238,7 +1251,10 @@ fn panel(v: &NodeView, node: &mut Node, d: &Dev, now: f64, notices: &mut Vec<Str
                     return Some(Act::SetConsole(id, shape));
                 }
             } else {
-                nodes::mixer(v, id, accent, m, &d.sources, outs);
+                let ev = super::mixer::draw(v, id, accent, m, &d.sources, &d.outs);
+                if ev.channels.is_some() || ev.routed || ev.toggle_window {
+                    return Some(Act::Mixer(id, ev));
+                }
             }
         }
         NodeKind::Plugin(p) => {

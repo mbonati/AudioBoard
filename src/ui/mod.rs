@@ -13,10 +13,12 @@ pub mod groups;
 pub mod iris;
 pub mod larsen;
 pub mod launch;
+pub mod learn;
 pub mod layout;
 pub mod looper;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod mixer;
 pub mod magma;
 pub mod modules;
 pub mod monitor;

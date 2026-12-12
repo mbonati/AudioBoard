@@ -6,7 +6,10 @@ use std::sync::atomic::Ordering;
 
 use super::engine::{BLOCK, Buf, Inputs, MAX_INPUTS, ProcessCtx, Processor};
 use super::fastmath;
-use super::params::{MixerParams, OscParams, Waveform, fader_gain, osc};
+use super::params::{
+    BusStrip, GROUPS, HW_SLOTS, MixerParams, OscParams, RETURNS, SENDS, Waveform, fader_gain, osc,
+    route,
+};
 
 /// Band-limited step correction (PolyBLEP) for the discontinuities of
 /// saw and pulse waves; removes most of the audible aliasing.
@@ -197,20 +200,100 @@ pub fn balance(pan: f32) -> (f32, f32) {
     )
 }
 
-/// Any number of channels into two stereo outputs: the main mix (after
-/// MASTER) and the AUX mix (each channel's send, after AUX).
+// ---------------------------------------------------------------------------
+// Mixer
+// ---------------------------------------------------------------------------
+//
+// A mixer runs as two processors, so that an effect fed by one of its sends
+// can come back into the same mixer without a loop in the graph:
+//
+// - the *channel stage* (the node's own id) takes the channels, and puts out
+//   the channels' sum for the main mix, the four sends, the four groups'
+//   sums and its hardware outputs;
+// - the *bus stage* (a second id, see `MixerNode::bus`) takes the main sum,
+//   the groups and the FX returns, and puts out the main mix and its own
+//   hardware outputs.
+//
+// Effects sit between the two: send → effect → return.
+
+/// Channel stage outputs: the sum for the main mix…
+pub const MAIN_SUM: usize = 0;
+/// …sends A–D (A is the AUX output: port 1, as it always was)…
+pub const SEND_PORT: usize = 1;
+/// …the groups' sums…
+pub const GROUP_PORT: usize = SEND_PORT + SENDS;
+/// …and hardware slots (see `MixerParams::hw_slots`).
+pub const CHANNEL_HW_PORT: usize = GROUP_PORT + GROUPS;
+pub const CHANNEL_OUTPUTS: usize = CHANNEL_HW_PORT + HW_SLOTS;
+
+/// Bus stage inputs: the channel stage's main sum (0), groups, returns.
+pub const BUS_GROUP_IN: usize = 1;
+pub const BUS_RETURN_IN: usize = BUS_GROUP_IN + GROUPS;
+/// Bus stage outputs: the main mix, then hardware slots.
+pub const BUS_HW_PORT: usize = 1;
+pub const BUS_OUTPUTS: usize = BUS_HW_PORT + HW_SLOTS;
+
+/// The slot outputs (from `first`) that `params` assigns, zeroed for `n`
+/// frames; the rest are left alone (the engine doesn't read them).
+fn clear_hw(params: &MixerParams, outputs: &mut [Buf], first: usize, n: usize) -> [bool; HW_SLOTS] {
+    let mut used = [false; HW_SLOTS];
+    for (s, u) in used.iter_mut().enumerate() {
+        if params.hw_slots[s].load(Ordering::Relaxed) > 0
+            && let Some(out) = outputs.get_mut(first + s)
+        {
+            *u = true;
+            out[0][..n].fill(0.0);
+            out[1][..n].fill(0.0);
+        }
+    }
+    used
+}
+
+/// Where a signal routed by `r` lands among `outputs`: the main sum, a
+/// group's, or a hardware slot (None: nowhere, e.g. a pair with no slot).
+fn destination(params: &MixerParams, r: u32, main: usize, group: Option<usize>, hw: usize) -> Option<usize> {
+    if let Some(g) = route::group(r) {
+        group.map(|first| first + g)
+    } else if let Some(pair) = route::hw(r) {
+        params.hw_slot(pair).map(|s| hw + s)
+    } else {
+        Some(main)
+    }
+}
+
+/// Smoothed settings of one channel.
+#[derive(Clone, Copy)]
+struct ChannelState {
+    /// Trim, with the polarity.
+    trim: f32,
+    /// On (not muted): for the pre-fader sends.
+    on: f32,
+    gain: f32,
+    pan_l: f32,
+    pan_r: f32,
+    send: [f32; SENDS],
+    idle: bool,
+}
+
+impl Default for ChannelState {
+    fn default() -> Self {
+        Self {
+            trim: 1.0,
+            on: 1.0,
+            gain: 0.0,
+            pan_l: 1.0,
+            pan_r: 1.0,
+            send: [0.0; SENDS],
+            idle: true,
+        }
+    }
+}
+
+/// The channel stage (see above).
 pub struct Mixer {
     params: Arc<MixerParams>,
-    /// Per channel, smoothed: gain, pan (left, right) and AUX send.
-    gain: Box<[f32]>,
-    pan_l: Box<[f32]>,
-    pan_r: Box<[f32]>,
-    send: Box<[f32]>,
-    /// Unpatched last block: the smoothing jumps to its targets when a cable
-    /// arrives, so a new channel doesn't fade in.
-    idle: Box<[bool]>,
-    master: f32,
-    aux_master: f32,
+    ch: Box<[ChannelState]>,
+    send_master: [f32; SENDS],
 }
 
 impl Mixer {
@@ -218,112 +301,276 @@ impl Mixer {
         let n = params.channels().min(MAX_INPUTS);
         Self {
             params,
-            gain: vec![0.0; n].into(),
-            pan_l: vec![1.0; n].into(),
-            pan_r: vec![1.0; n].into(),
-            send: vec![0.0; n].into(),
-            idle: vec![true; n].into(),
-            master: 0.0,
-            aux_master: 0.0,
+            ch: vec![ChannelState::default(); n].into(),
+            send_master: [0.0; SENDS],
         }
     }
 }
 
-impl Processor for Mixer {
-    #[allow(clippy::needless_range_loop)] // indexes several per-channel arrays in lockstep
-    fn process(&mut self, ctx: &ProcessCtx, inputs: &Inputs, outputs: &mut [Buf], n: usize) {
-        let p = &self.params;
-        let channels = self.gain.len();
-        let any_solo = p.solo.iter().any(|s| s.load(Ordering::Relaxed));
-        let k = ctx.smooth;
+/// `db` as a gain.
+#[inline]
+fn db_gain(db: f32) -> f32 {
+    if db == 0.0 { 1.0 } else { (db * (std::f32::consts::LN_10 / 20.0)).exp() }
+}
 
-        // One channel at a time across the block; unpatched channels are
-        // skipped.
-        let mut sum = [[0.0f32; BLOCK]; 2];
-        let mut aux = [[0.0f32; BLOCK]; 2];
-        for ch in 0..channels {
-            let Some([xl, xr]) = inputs.get(ch) else {
-                self.idle[ch] = true;
+impl Processor for Mixer {
+    fn process(&mut self, ctx: &ProcessCtx, inputs: &Inputs, outputs: &mut [Buf], n: usize) {
+        let r = Ordering::Relaxed;
+        let p = &*self.params;
+        let count = p.count().min(self.ch.len());
+        let k = ctx.smooth;
+        for out in outputs.iter_mut().take(CHANNEL_HW_PORT) {
+            out[0][..n].fill(0.0);
+            out[1][..n].fill(0.0);
+        }
+        let hw_used = clear_hw(p, outputs, CHANNEL_HW_PORT, n);
+        // Channels sent straight to a hardware pair stay out of the main
+        // mix: soloing elsewhere doesn't silence them (a click track).
+        let any_solo = (0..count).any(|c| p.solo[c].load(r) && route::hw(p.route[c].load(r)).is_none());
+        let mut sends = [[[0.0f32; BLOCK]; 2]; SENDS];
+        let mut sending = [false; SENDS];
+
+        for c in 0..count {
+            let state = &mut self.ch[c];
+            let Some([xl, xr]) = inputs.get(c) else {
+                state.idle = true;
                 continue;
             };
-            let muted = p.mute[ch].load(Ordering::Relaxed);
-            let soloed = p.solo[ch].load(Ordering::Relaxed);
-            let audible = !muted && (!any_solo || soloed);
-            let gain_t = if audible {
-                fader_gain(p.fader[ch].get())
-            } else {
-                0.0
-            };
-            let (pan_lt, pan_rt) = balance(p.pan[ch].get());
-            let send_t = fader_gain(p.aux[ch].get());
-            if self.idle[ch] {
-                self.idle[ch] = false;
-                (self.gain[ch], self.pan_l[ch], self.pan_r[ch], self.send[ch]) =
-                    (gain_t, pan_lt, pan_rt, send_t);
+            let to = p.route[c].load(r);
+            let direct = route::hw(to).is_some();
+            let muted = p.mute[c].load(r);
+            let soloed = p.solo[c].load(r);
+            let audible = !muted && (direct || !any_solo || soloed);
+            let on_t = if audible { 1.0 } else { 0.0 };
+            let gain_t = on_t * fader_gain(p.fader[c].get());
+            let trim_t = db_gain(p.trim[c].get()) * if p.phase[c].load(r) { -1.0 } else { 1.0 };
+            let (pan_lt, pan_rt) = balance(p.pan[c].get());
+            let send_t: [f32; SENDS] = std::array::from_fn(|s| fader_gain(p.send(s)[c].get()));
+            let pre: [bool; SENDS] = std::array::from_fn(|s| p.pre[s][c].load(r));
+            if state.idle {
+                *state = ChannelState {
+                    trim: trim_t,
+                    on: on_t,
+                    gain: gain_t,
+                    pan_l: pan_lt,
+                    pan_r: pan_rt,
+                    send: send_t,
+                    idle: false,
+                };
             }
-            let (mut gain, mut pan_l, mut pan_r, mut send) =
-                (self.gain[ch], self.pan_l[ch], self.pan_r[ch], self.send[ch]);
+            let dest = destination(p, to, MAIN_SUM, Some(GROUP_PORT), CHANNEL_HW_PORT);
+            let mut st = *state;
             let mut peak = 0.0f32;
-            if send_t == 0.0 && send < 1e-5 {
-                // No send: the main mix only.
-                send = 0.0;
-                for i in 0..n {
-                    gain += (gain_t - gain) * k;
-                    pan_l += (pan_lt - pan_l) * k;
-                    pan_r += (pan_rt - pan_r) * k;
-                    // Stereo inputs: the pan acts as a balance control.
-                    let (l, r) = (xl[i] * gain, xr[i] * gain);
-                    peak = peak.max(l.abs()).max(r.abs());
-                    sum[0][i] += l * pan_l;
-                    sum[1][i] += r * pan_r;
+            let active: [bool; SENDS] = std::array::from_fn(|s| send_t[s] > 0.0 || st.send[s] > 1e-5);
+            for i in 0..n {
+                st.trim += (trim_t - st.trim) * k;
+                st.on += (on_t - st.on) * k;
+                st.gain += (gain_t - st.gain) * k;
+                st.pan_l += (pan_lt - st.pan_l) * k;
+                st.pan_r += (pan_rt - st.pan_r) * k;
+                let (l, r) = (xl[i] * st.trim, xr[i] * st.trim);
+                // Stereo inputs: the pan acts as a balance control.
+                let (pl, pr) = (l * st.pan_l, r * st.pan_r);
+                let (yl, yr) = (pl * st.gain, pr * st.gain);
+                peak = peak.max((l * st.gain).abs()).max((r * st.gain).abs());
+                if let Some(d) = dest {
+                    outputs[d][0][i] += yl;
+                    outputs[d][1][i] += yr;
                 }
-            } else {
-                for i in 0..n {
-                    gain += (gain_t - gain) * k;
-                    pan_l += (pan_lt - pan_l) * k;
-                    pan_r += (pan_rt - pan_r) * k;
-                    send += (send_t - send) * k;
-                    let (l, r) = (xl[i] * gain * pan_l, xr[i] * gain * pan_r);
-                    peak = peak.max((xl[i] * gain).abs()).max((xr[i] * gain).abs());
-                    sum[0][i] += l;
-                    sum[1][i] += r;
-                    aux[0][i] += l * send;
-                    aux[1][i] += r * send;
+                for s in 0..SENDS {
+                    if !active[s] {
+                        continue;
+                    }
+                    st.send[s] += (send_t[s] - st.send[s]) * k;
+                    let (sl, sr) = if pre[s] { (pl * st.on, pr * st.on) } else { (yl, yr) };
+                    sends[s][0][i] += sl * st.send[s];
+                    sends[s][1][i] += sr * st.send[s];
                 }
             }
-            (self.gain[ch], self.pan_l[ch], self.pan_r[ch], self.send[ch]) =
-                (gain, pan_l, pan_r, send);
-            p.ch_meter[ch].fetch_max(peak);
+            for s in 0..SENDS {
+                if !active[s] {
+                    st.send[s] = 0.0;
+                }
+                sending[s] |= active[s];
+            }
+            *state = st;
+            p.ch_meter[c].fetch_max(peak);
         }
 
-        let master_t = if p.master_mute.load(Ordering::Relaxed) {
+        // The sends' masters, on their ports and, if routed, a hardware pair.
+        for s in 0..SENDS {
+            let master_t = fader_gain(p.send_master(s).get());
+            let hw = route::hw(p.send_route[s].load(r))
+                .and_then(|pair| p.hw_slot(pair))
+                .filter(|&slot| hw_used[slot]);
+            let mut g = self.send_master[s];
+            let mut peak = [0.0f32; 2];
+            if sending[s] {
+                for i in 0..n {
+                    g += (master_t - g) * k;
+                    for c in 0..2 {
+                        let y = sends[s][c][i] * g;
+                        peak[c] = peak[c].max(y.abs());
+                        outputs[SEND_PORT + s][c][i] = y;
+                        if let Some(slot) = hw {
+                            outputs[CHANNEL_HW_PORT + slot][c][i] += y;
+                        }
+                    }
+                }
+            } else {
+                g = master_t;
+            }
+            self.send_master[s] = g;
+            for (m, v) in p.send_meter(s).iter().zip(peak) {
+                m.fetch_max(v);
+            }
+        }
+    }
+}
+
+/// Smoothed settings of a group or return.
+#[derive(Clone, Copy, Default)]
+struct StripState {
+    gain: f32,
+    pan_l: f32,
+    pan_r: f32,
+}
+
+/// The bus stage (see above): groups, returns and the main mix.
+pub struct MixerBus {
+    params: Arc<MixerParams>,
+    groups: [StripState; GROUPS],
+    returns: [StripState; RETURNS],
+    master: f32,
+    mono: f32,
+}
+
+impl MixerBus {
+    pub fn new(params: Arc<MixerParams>) -> Self {
+        let r = Ordering::Relaxed;
+        let at = |s: &BusStrip| {
+            let (pan_l, pan_r) = balance(s.pan.get());
+            StripState {
+                gain: if s.mute.load(r) { 0.0 } else { fader_gain(s.fader.get()) },
+                pan_l,
+                pan_r,
+            }
+        };
+        Self {
+            groups: std::array::from_fn(|g| at(&params.groups[g])),
+            returns: std::array::from_fn(|g| at(&params.returns[g])),
+            master: fader_gain(params.master.get()),
+            mono: 0.0,
+            params,
+        }
+    }
+}
+
+/// Adds strip `s` (input `x`, smoothed in `st`) into `outputs[dest]`.
+#[allow(clippy::too_many_arguments)]
+fn bus_strip(
+    s: &BusStrip,
+    st: &mut StripState,
+    x: &Buf,
+    dest: Option<usize>,
+    outputs: &mut [Buf],
+    k: f32,
+    n: usize,
+) {
+    let gain_t = if s.mute.load(Ordering::Relaxed) {
+        0.0
+    } else {
+        fader_gain(s.fader.get())
+    };
+    let (pan_lt, pan_rt) = balance(s.pan.get());
+    let mut peak = [0.0f32; 2];
+    for i in 0..n {
+        st.gain += (gain_t - st.gain) * k;
+        st.pan_l += (pan_lt - st.pan_l) * k;
+        st.pan_r += (pan_rt - st.pan_r) * k;
+        let y = [x[0][i] * st.gain * st.pan_l, x[1][i] * st.gain * st.pan_r];
+        for c in 0..2 {
+            peak[c] = peak[c].max(y[c].abs());
+            if let Some(d) = dest {
+                outputs[d][c][i] += y[c];
+            }
+        }
+    }
+    for (m, v) in s.meter.iter().zip(peak) {
+        m.fetch_max(v);
+    }
+}
+
+impl Processor for MixerBus {
+    fn process(&mut self, ctx: &ProcessCtx, inputs: &Inputs, outputs: &mut [Buf], n: usize) {
+        let r = Ordering::Relaxed;
+        let p = &*self.params;
+        let k = ctx.smooth;
+        let hw_used = clear_hw(p, outputs, BUS_HW_PORT, n);
+        // Groups gather here first, then go on.
+        let mut groups = [[[0.0f32; BLOCK]; 2]; GROUPS];
+        for (g, sum) in groups.iter_mut().enumerate() {
+            if let Some(x) = inputs.get(BUS_GROUP_IN + g) {
+                *sum = *x;
+            }
+        }
+        let mut main = [[0.0f32; BLOCK]; 2];
+        if let Some(x) = inputs.get(0) {
+            main = *x;
+        }
+        // Main is output 0 while summing; groups use the scratch above.
+        outputs[0] = main;
+        for (i, s) in p.returns.iter().enumerate() {
+            let Some(x) = inputs.get(BUS_RETURN_IN + i) else {
+                continue;
+            };
+            let to = s.route.load(r);
+            if let Some(g) = route::group(to) {
+                let mut tmp = [groups[g]];
+                bus_strip(s, &mut self.returns[i], x, Some(0), &mut tmp, k, n);
+                groups[g] = tmp[0];
+            } else {
+                let dest = destination(p, to, 0, None, BUS_HW_PORT)
+                    .filter(|&d| d == 0 || hw_used[d - BUS_HW_PORT]);
+                bus_strip(s, &mut self.returns[i], x, dest, outputs, k, n);
+            }
+        }
+        for (g, s) in p.groups.iter().enumerate() {
+            let fed = inputs.connected[BUS_GROUP_IN + g]
+                || p.returns.iter().any(|ret| route::group(ret.route.load(r)) == Some(g));
+            if !fed {
+                continue;
+            }
+            let dest = destination(p, s.route.load(r), 0, None, BUS_HW_PORT)
+                .filter(|&d| d == 0 || hw_used[d - BUS_HW_PORT]);
+            let x = groups[g];
+            bus_strip(s, &mut self.groups[g], &x, dest, outputs, k, n);
+        }
+
+        let master_t = if p.master_mute.load(r) {
             0.0
         } else {
             fader_gain(p.master.get())
         };
-        let aux_t = fader_gain(p.aux_master.get());
-        let mut out_peak = [0.0f32; 2];
-        let mut aux_peak = [0.0f32; 2];
-        let (main, rest) = outputs.split_first_mut().expect("a mixer has outputs");
+        let mono_t = if p.master_mono.load(r) { 1.0 } else { 0.0 };
+        let mut peak = [0.0f32; 2];
+        let out = &mut outputs[0];
         for i in 0..n {
             self.master += (master_t - self.master) * k;
-            self.aux_master += (aux_t - self.aux_master) * k;
+            self.mono += (mono_t - self.mono) * k;
+            let (l, r) = (out[0][i], out[1][i]);
+            let m = 0.5 * (l + r);
+            let y = [
+                (l + (m - l) * self.mono) * self.master,
+                (r + (m - r) * self.mono) * self.master,
+            ];
             for c in 0..2 {
-                let y = sum[c][i] * self.master;
-                main[c][i] = y;
-                out_peak[c] = out_peak[c].max(y.abs());
-                let a = aux[c][i] * self.aux_master;
-                aux_peak[c] = aux_peak[c].max(a.abs());
-                if let Some(out) = rest.first_mut() {
-                    out[c][i] = a;
-                }
+                out[c][i] = y[c];
+                peak[c] = peak[c].max(y[c].abs());
             }
         }
-        for (meter, peak) in p.master_meter.iter().zip(out_peak) {
-            meter.fetch_max(peak);
-        }
-        for (meter, peak) in p.aux_meter.iter().zip(aux_peak) {
-            meter.fetch_max(peak);
+        for (m, v) in p.master_meter.iter().zip(peak) {
+            m.fetch_max(v);
         }
     }
 }

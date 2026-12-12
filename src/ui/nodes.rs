@@ -20,29 +20,36 @@ use crate::graph::{MixerNode, Node, NodeKind, NodeType, OscNode, ParamRef};
 pub use audioboard_ui::card::HEADER_H;
 pub use audioboard_ui::view::MIN_TEXT;
 pub const OSC_SIZE: Vec2 = vec2(216.0, 268.0);
-pub const MIX_SIZE: Vec2 = vec2(380.0, 282.0);
 
 const OSC_PORT_Y: [f32; 2] = [42.0, 60.0];
-const MIX_ROW_Y: f32 = 38.0;
-const MIX_ROW_H: f32 = 38.0;
-/// The master and AUX rows (where OUT and AUX leave).
-const MIX_MASTER_Y: f32 = 214.0;
-const MIX_AUX_Y: f32 = 252.0;
 
 pub fn type_size(ty: NodeType) -> Vec2 {
     match ty {
         NodeType::Osc => OSC_SIZE,
-        NodeType::Mixer => MIX_SIZE,
+        NodeType::Mixer => super::mixer::size(MIXER_CHANNELS),
         NodeType::Console => super::console::size(Default::default()),
         NodeType::Module(k) => modules::size(k.def()),
         NodeType::Plugin => plugin_node::SIZE,
     }
 }
 
+/// A Mixer with `count` channels.
+pub fn mixer_size(count: usize) -> Vec2 {
+    super::mixer::size(count)
+}
+
+pub fn mixer_input_offset(count: usize, port: usize) -> Vec2 {
+    super::mixer::input_offset(count, port)
+}
+
+pub fn mixer_output_offset(count: usize, port: usize) -> Vec2 {
+    super::mixer::output_offset(count, port)
+}
+
 pub fn input_offset(ty: NodeType, i: usize) -> Vec2 {
     match ty {
         NodeType::Osc => vec2(0.0, OSC_PORT_Y[i.min(1)]),
-        NodeType::Mixer => vec2(0.0, MIX_ROW_Y + MIX_ROW_H * (i as f32 + 0.5)),
+        NodeType::Mixer => super::mixer::input_offset(MIXER_CHANNELS, i),
         NodeType::Console => super::console::input_offset(Default::default(), i),
         NodeType::Module(_) => modules::input_offset(i),
         NodeType::Plugin => plugin_node::input_offset(i),
@@ -52,7 +59,7 @@ pub fn input_offset(ty: NodeType, i: usize) -> Vec2 {
 pub fn output_offset(ty: NodeType, i: usize) -> Vec2 {
     match ty {
         NodeType::Osc => vec2(OSC_SIZE.x, OSC_PORT_Y[0]),
-        NodeType::Mixer => vec2(MIX_SIZE.x, if i == 0 { MIX_MASTER_Y } else { MIX_AUX_Y }),
+        NodeType::Mixer => super::mixer::output_offset(MIXER_CHANNELS, i),
         NodeType::Console => super::console::output_offset(Default::default(), i),
         NodeType::Module(k) => modules::output_offset(k.def(), i),
         NodeType::Plugin => plugin_node::output_offset(i),
@@ -552,268 +559,3 @@ pub(super) fn main_out(
     );
 }
 
-/// Fader column, shared by the channel strips and the master bus.
-const FADER_X: [f32; 2] = [140.0, 292.0];
-
-/// `sources[ch]` is the colour and name of what's plugged into channel `ch`;
-/// `outs`: OUT and AUX are patched.
-pub fn mixer(
-    v: &NodeView,
-    id: NodeId,
-    accent: Color32,
-    m: &mut MixerNode,
-    sources: &[Option<(Color32, String)>],
-    outs: (bool, bool),
-) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let z = v.z;
-    let p = v.painter;
-    let w = MIX_SIZE.x;
-    let [fx0, fx1] = FADER_X;
-    let params = &m.params;
-    let any_solo = params.solo.iter().any(|s| s.load(Relaxed));
-
-    v.text(
-        88.0,
-        31.0,
-        Align2::CENTER_CENTER,
-        "PAN",
-        v.font(7.0),
-        theme::TEXT_FAINT,
-    );
-    v.text(
-        118.0,
-        31.0,
-        Align2::CENTER_CENTER,
-        "AUX",
-        v.font(7.0),
-        theme::AUX,
-    );
-    for ch in 0..MIXER_CHANNELS {
-        let cy = MIX_ROW_Y + MIX_ROW_H * (ch as f32 + 0.5);
-        let source = sources.get(ch).and_then(|s| s.as_ref());
-        let src_col = source.map(|s| s.0);
-
-        v.text(
-            17.0,
-            cy,
-            Align2::CENTER_CENTER,
-            ch + 1,
-            v.mono(10.0),
-            src_col.unwrap_or(theme::TEXT_FAINT),
-        );
-
-        // Mute / solo.
-        let muted = params.mute[ch].load(Relaxed);
-        let soloed = params.solo[ch].load(Relaxed);
-        if toggle(
-            v.ui,
-            p,
-            Id::unique(("mute", id, ch)),
-            v.r(30.0, cy - 8.0, 46.0, cy + 8.0),
-            "M",
-            muted,
-            theme::MUTE,
-            z,
-        )
-        .clicked()
-        {
-            params.mute[ch].store(!muted, Relaxed);
-        }
-        if toggle(
-            v.ui,
-            p,
-            Id::unique(("solo", id, ch)),
-            v.r(50.0, cy - 8.0, 66.0, cy + 8.0),
-            "S",
-            soloed,
-            theme::SOLO,
-            z,
-        )
-        .clicked()
-        {
-            params.solo[ch].store(!soloed, Relaxed);
-        }
-        let audible = !muted && (!any_solo || soloed);
-
-        // Pan and AUX send.
-        channel_knob(
-            v,
-            id,
-            params,
-            ch,
-            false,
-            Pos2::new(88.0, cy - 3.0),
-            9.0,
-            src_col.unwrap_or(theme::TEXT_FAINT),
-        );
-        v.text(
-            88.0,
-            cy + 13.0,
-            Align2::CENTER_CENTER,
-            pan_label(params.pan[ch].get()),
-            v.mono(7.5),
-            theme::TEXT_FAINT,
-        );
-        channel_knob(
-            v,
-            id,
-            params,
-            ch,
-            true,
-            Pos2::new(118.0, cy - 3.0),
-            9.0,
-            theme::AUX,
-        );
-        v.text(
-            118.0,
-            cy + 13.0,
-            Align2::CENTER_CENTER,
-            send_label(params.aux[ch].get()),
-            v.mono(7.5),
-            theme::TEXT_FAINT,
-        );
-
-        // Fader + meter.
-        let mut pos = params.fader[ch].get();
-        let fr = hfader(
-            v.ui,
-            p,
-            Id::unique(("fader", id, ch)),
-            v.r(fx0, cy - 10.0, fx1, cy + 2.0),
-            &mut pos,
-            src_col.unwrap_or(theme::TEXT_FAINT),
-            audible,
-            z,
-        );
-        v.hit(fr.rect, ParamRef::Fader(ch));
-        if fr.dragged() || fr.double_clicked() {
-            params.fader[ch].set(pos);
-        }
-        hmeter(p, v.r(fx0, cy + 6.0, fx1, cy + 9.0), &m.channels[ch], z);
-
-        let db = gain_to_db(fader_gain(params.fader[ch].get()));
-        v.text(
-            w - 12.0,
-            cy - 4.0,
-            Align2::RIGHT_CENTER,
-            format_db(db),
-            v.mono(10.0),
-            if audible {
-                theme::TEXT
-            } else {
-                theme::TEXT_FAINT
-            },
-        );
-        let (name, name_col) = match source {
-            Some((_, n)) => (n.as_str(), theme::TEXT_DIM),
-            None => ("No input", theme::TEXT_FAINT),
-        };
-        v.text(
-            w - 12.0,
-            cy + 9.0,
-            Align2::RIGHT_CENTER,
-            name,
-            v.font(8.5),
-            name_col,
-        );
-    }
-
-    // Master and AUX.
-    let sep_y = MIX_ROW_Y + MIX_ROW_H * MIXER_CHANNELS as f32 + 4.0;
-    p.line_segment(
-        [v.p(12.0, sep_y), v.p(w - 12.0, sep_y)],
-        Stroke::new(1.0 * z, theme::NODE_BORDER),
-    );
-    let muted = params.master_mute.load(Relaxed);
-    for (aux, cy) in [(false, MIX_MASTER_Y), (true, MIX_AUX_Y)] {
-        let (label, col) = if aux {
-            ("AUX", theme::AUX)
-        } else {
-            ("MASTER", theme::TEXT_DIM)
-        };
-        v.text(
-            12.0,
-            cy - 5.0,
-            Align2::LEFT_CENTER,
-            label,
-            theme::strong(9.5 * z),
-            col,
-        );
-        bus_fader(v, id, params, aux, v.r(fx0, cy - 6.0, fx1, cy + 6.0), false);
-        let (value, meters) = if aux {
-            (params.aux_master.get(), &m.aux)
-        } else {
-            (params.master.get(), &m.master)
-        };
-        let off = !aux && muted;
-        v.text(
-            w - 12.0,
-            cy - 3.0,
-            Align2::RIGHT_CENTER,
-            if off {
-                "muted".to_owned()
-            } else {
-                format_db(gain_to_db(fader_gain(value)))
-            },
-            v.mono(10.0),
-            if off { theme::MUTE } else { theme::TEXT },
-        );
-        for (i, meter) in meters.iter().enumerate() {
-            let y = cy + 9.0 + i as f32 * 6.0;
-            v.text(
-                fx0 - 8.0,
-                y + 1.5,
-                Align2::CENTER_CENTER,
-                ["L", "R"][i],
-                v.font(7.0),
-                theme::TEXT_FAINT,
-            );
-            hmeter(p, v.r(fx0, y, fx1, y + 3.0), meter, z);
-        }
-    }
-    master_mute(
-        v,
-        id,
-        params,
-        v.r(96.0, MIX_MASTER_Y - 9.0, 128.0, MIX_MASTER_Y + 7.0),
-        "MUTE",
-    );
-    main_out(v, 12.0, MIX_MASTER_Y + 10.0, m, accent, outs.0);
-    v.text(
-        12.0,
-        MIX_AUX_Y + 10.0,
-        Align2::LEFT_CENTER,
-        if outs.1 {
-            "Sends by cable"
-        } else {
-            "Not patched"
-        },
-        v.font(8.5),
-        theme::TEXT_FAINT,
-    );
-
-    let peak = m.master[0].peak.max(m.master[1].peak);
-    let clip = peak >= 0.999;
-    let clip_rect = v.r(w - 40.0, MIX_MASTER_Y + 7.0, w - 12.0, MIX_MASTER_Y + 19.0);
-    p.rect_filled(
-        clip_rect,
-        2.0 * z,
-        if clip {
-            theme::METER_RED
-        } else {
-            theme::CONTROL
-        },
-    );
-    p.text(
-        clip_rect.center(),
-        Align2::CENTER_CENTER,
-        "CLIP",
-        v.font(7.5),
-        if clip {
-            theme::INSET
-        } else {
-            theme::TEXT_FAINT
-        },
-    );
-}

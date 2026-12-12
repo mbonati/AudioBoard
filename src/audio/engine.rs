@@ -34,6 +34,9 @@ pub const PASS_BLOCKS: usize = 32;
 /// Longest pass, in frames: also the largest block plugins are given.
 pub const PASS: usize = BLOCK * PASS_BLOCKS;
 pub const MAX_INPUTS: usize = 24;
+/// Device output pairs nodes can feed directly (channels `2p`, `2p + 1`),
+/// besides the main output: 64 channels.
+pub const MAX_HW_PAIRS: usize = 32;
 
 // Blocks, MIDI and the transport come from the node SDK: built-in nodes and
 // plugin nodes see the same types.
@@ -207,6 +210,9 @@ pub struct TopoEntry {
     /// Feeds the audio device: its first output is summed into the mix (a
     /// mixer whose main output isn't patched elsewhere).
     pub sink: bool,
+    /// Outputs that go straight to device output pairs, after the limiter
+    /// (a mixer's direct outs, cue mixes): `(output port, pair)`.
+    pub hw: Vec<(usize, usize)>,
     /// What it makes reaches the device (or it must run anyway, see
     /// `Graph::sync`). A node that isn't heard rests after
     /// [`UNHEARD_SECONDS`]: nothing that is heard depends on it.
@@ -549,6 +555,10 @@ pub struct Engine {
     threads: Threads,
     /// The sinks' sum over the pass.
     mix: Box<[Buf]>,
+    /// What goes to each device output pair directly, over the pass, and
+    /// which pairs have anything (bits).
+    hw: Box<[Box<[Buf]>]>,
+    hw_used: u64,
     /// The output level now, gliding to the shared one.
     output: f32,
     limiter: Limiter,
@@ -679,6 +689,10 @@ impl Engine {
                 spread: 0,
             },
             mix: vec![[[0.0; BLOCK]; 2]; PASS_BLOCKS].into_boxed_slice(),
+            hw: (0..MAX_HW_PAIRS)
+                .map(|_| vec![[[0.0; BLOCK]; 2]; PASS_BLOCKS].into_boxed_slice())
+                .collect(),
+            hw_used: 0,
             output: 1.0,
             limiter: Limiter::new(sample_rate),
             follow,
@@ -871,6 +885,8 @@ impl Engine {
             topo,
             scratch,
             mix,
+            hw,
+            hw_used,
             threads,
             shared,
             ..
@@ -920,15 +936,41 @@ impl Engine {
 
         // The sinks, summed in order: the same sum on any number of cores.
         let mut running = 0;
+        *hw_used = 0;
         for (i, entry) in topo.order.iter().enumerate() {
             let ran = plan.ran[i].load(Ordering::Relaxed);
             running += u32::from(ran);
-            if !entry.sink || !ran {
+            if !ran {
                 continue;
             }
             let Some(slot) = nodes.get(&entry.id) else {
                 continue;
             };
+            for &(port, pair) in &entry.hw {
+                let Some(dest) = hw.get_mut(pair) else {
+                    continue;
+                };
+                if *hw_used & (1 << pair) == 0 {
+                    *hw_used |= 1 << pair;
+                    for buf in dest[..blocks].iter_mut() {
+                        *buf = [[0.0; BLOCK]; 2];
+                    }
+                }
+                for (k, d) in dest[..blocks].iter_mut().enumerate() {
+                    let n = (frames - k * BLOCK).min(BLOCK);
+                    let Some(out) = slot.outputs[k].get(port) else {
+                        break;
+                    };
+                    for (ch, o) in d.iter_mut().zip(out) {
+                        for (a, b) in ch[..n].iter_mut().zip(&o[..n]) {
+                            *a += *b;
+                        }
+                    }
+                }
+            }
+            if !entry.sink {
+                continue;
+            }
             for (k, m) in mix[..blocks].iter_mut().enumerate() {
                 let n = (frames - k * BLOCK).min(BLOCK);
                 for (ch, out) in m.iter_mut().zip(&slot.outputs[k][0]) {
@@ -1067,8 +1109,28 @@ impl Engine {
                     frame[0] = T::from_sample(mono[i]);
                 } else {
                     frame.fill(T::EQUILIBRIUM);
-                    frame[first] = T::from_sample(l);
-                    frame[first + 1] = T::from_sample(r);
+                    // Direct outputs: on their own pairs, or added to the
+                    // main one.
+                    let (mut l, mut r) = (l, r);
+                    let mut pairs = self.hw_used;
+                    while pairs != 0 {
+                        let pair = pairs.trailing_zeros() as usize;
+                        pairs &= pairs - 1;
+                        let b = &self.hw[pair][i / BLOCK];
+                        let (hl, hr) = (b[0][i % BLOCK], b[1][i % BLOCK]);
+                        let c = pair * 2;
+                        if c == first {
+                            l += hl;
+                            r += hr;
+                        } else if c < channels {
+                            frame[c] = T::from_sample(hl.clamp(-1.0, 1.0));
+                            if c + 1 < channels {
+                                frame[c + 1] = T::from_sample(hr.clamp(-1.0, 1.0));
+                            }
+                        }
+                    }
+                    frame[first] = T::from_sample(l.clamp(-1.0, 1.0));
+                    frame[first + 1] = T::from_sample(r.clamp(-1.0, 1.0));
                 }
             }
             self.shared.scope.write(&mono[..n]);

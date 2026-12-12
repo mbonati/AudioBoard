@@ -14,7 +14,8 @@ use crate::audio::AudioHandle;
 use crate::audio::engine::NodeId;
 use crate::audio::modules::{ModuleKind, ModuleParams};
 use crate::audio::params::{
-    CONSOLE_CHANNELS, DEFAULT_TEMPO, FADER_UNITY, MIXER_CHANNELS, MixerParams, OSC_PARAMS,
+    BusStrip, CONSOLE_CHANNELS, DEFAULT_TEMPO, FADER_UNITY, MIXER_CHANNELS, MIXER_MAX_CHANNELS,
+    MixerParams, OSC_PARAMS, SENDS,
     OscParams, TEMPO_RANGE, Waveform,
 };
 use crate::graph::{Console, Graph, GroupId, Node, NodeKind, PortRef, Target};
@@ -48,6 +49,19 @@ pub struct Project {
     /// The song: scenes and the steps that play them (only once used).
     #[serde(default, skip_serializing_if = "crate::song::SongData::is_default")]
     song: crate::song::SongData,
+    /// Controllers bound to controls by MIDI learn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    midi_learn: Vec<MidiLearnData>,
+}
+
+/// A MIDI learn binding: CC `cc` on `channel` moves control `param` (by
+/// name, as MIDI CC targets) of node `node` (id in the file).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+struct MidiLearnData {
+    channel: u8,
+    cc: u8,
+    node: u32,
+    param: String,
 }
 
 /// The track view's layout, by node ids in the file (see `tracks::Layout`).
@@ -199,9 +213,23 @@ enum KindData {
         /// The AUX output's level.
         #[serde(default = "fader_unity")]
         aux: f32,
-        /// A Console's shape (absent: the 4-channel Mixer).
+        /// A Console's shape (absent: the Mixer).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         console: Option<ConsoleData>,
+        /// The main output summed to mono.
+        #[serde(default, skip_serializing_if = "is_false")]
+        mono: bool,
+        /// Sends B–D's master levels.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        send_masters: Vec<f32>,
+        /// Sends A–D's hardware outputs (see `params::route`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        send_routes: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<StripData>,
+        /// The FX returns.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        returns: Vec<StripData>,
     },
     Module {
         module: String,
@@ -249,9 +277,64 @@ struct ChannelData {
     pan: f32,
     mute: bool,
     solo: bool,
-    /// The AUX send.
+    /// The AUX send (send A).
     #[serde(default)]
     aux: f32,
+    /// Sends B–D.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sends: Vec<f32>,
+    /// Which of sends A–D are taken before the fader.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pre: Vec<bool>,
+    /// Input trim, dB.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    trim: f32,
+    /// Polarity inverted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    phase: bool,
+    /// Where it goes (see `params::route`; 0: the main mix).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    route: u32,
+    /// The name given to it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+}
+
+/// A Mixer's group or FX return.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+struct StripData {
+    fader: f32,
+    pan: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    mute: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    route: u32,
+}
+
+impl StripData {
+    fn of(s: &BusStrip) -> Self {
+        Self {
+            fader: s.fader.get(),
+            pan: s.pan.get(),
+            mute: s.mute.load(Ordering::Relaxed),
+            route: s.route.load(Ordering::Relaxed),
+        }
+    }
+
+    fn apply(&self, s: &BusStrip) {
+        s.fader.set(self.fader.clamp(0.0, 1.0));
+        s.pan.set(self.pan.clamp(-1.0, 1.0));
+        s.mute.store(self.mute, Ordering::Relaxed);
+        s.route.store(self.route, Ordering::Relaxed);
+    }
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -296,24 +379,53 @@ fn node_data(
                 .map(|(i, spec)| (spec.name.to_owned(), o.params.get(i)))
                 .collect(),
         },
-        NodeKind::Mixer(m) => KindData::Mixer {
-            channels: (0..m.params.channels())
-                .map(|ch| ChannelData {
-                    fader: m.params.fader[ch].get(),
-                    pan: m.params.pan[ch].get(),
-                    mute: m.params.mute[ch].load(Ordering::Relaxed),
-                    solo: m.params.solo[ch].load(Ordering::Relaxed),
-                    aux: m.params.aux[ch].get(),
-                })
-                .collect(),
-            master: m.params.master.get(),
-            master_mute: m.params.master_mute.load(Ordering::Relaxed),
-            aux: m.params.aux_master.get(),
-            console: m.console.map(|c| ConsoleData {
-                channels: c.channels,
-                horizontal: c.horizontal,
-            }),
-        },
+        NodeKind::Mixer(m) => {
+            let p = &m.params;
+            let r = Ordering::Relaxed;
+            let n = if m.console.is_some() {
+                p.channels()
+            } else {
+                p.count()
+            };
+            let routed = p.send_route.iter().any(|x| x.load(r) != 0);
+            KindData::Mixer {
+                channels: (0..n)
+                    .map(|ch| {
+                        let pre: Vec<bool> = (0..SENDS).map(|s| p.pre[s][ch].load(r)).collect();
+                        let sends: Vec<f32> = (1..SENDS).map(|s| p.send(s)[ch].get()).collect();
+                        ChannelData {
+                            fader: p.fader[ch].get(),
+                            pan: p.pan[ch].get(),
+                            mute: p.mute[ch].load(r),
+                            solo: p.solo[ch].load(r),
+                            aux: p.aux[ch].get(),
+                            sends: if sends.iter().all(|&v| v == 0.0) { Vec::new() } else { sends },
+                            pre: if pre.iter().any(|&b| b) { pre } else { Vec::new() },
+                            trim: p.trim[ch].get(),
+                            phase: p.phase[ch].load(r),
+                            route: p.route[ch].load(r),
+                            name: m.name(ch).unwrap_or_default().to_owned(),
+                        }
+                    })
+                    .collect(),
+                master: p.master.get(),
+                master_mute: p.master_mute.load(r),
+                aux: p.aux_master.get(),
+                console: m.console.map(|c| ConsoleData {
+                    channels: c.channels,
+                    horizontal: c.horizontal,
+                }),
+                mono: p.master_mono.load(r),
+                send_masters: (1..SENDS).map(|s| p.send_master(s).get()).collect(),
+                send_routes: if routed {
+                    p.send_route.iter().map(|x| x.load(r)).collect()
+                } else {
+                    Vec::new()
+                },
+                groups: p.groups.iter().map(StripData::of).collect(),
+                returns: p.returns.iter().map(StripData::of).collect(),
+            }
+        }
         NodeKind::Plugin(p) => KindData::Plugin {
             path: p.meta.path.to_string_lossy().into_owned(),
             state: p.state_base64(fresh).unwrap_or_default(),
@@ -431,6 +543,18 @@ fn snapshot_with(graph: &Graph, fresh: bool) -> Project {
         board: graph.board.clone(),
         tracks: tracks_data(&graph.tracks, &numbers),
         song: crate::song::to_data(&graph.song, &numbers),
+        midi_learn: graph
+            .midi_map
+            .iter()
+            .filter_map(|b| {
+                Some(MidiLearnData {
+                    channel: b.channel,
+                    cc: b.cc,
+                    node: *numbers.get(&b.target.node)?,
+                    param: graph.node(b.target.node)?.param_name(b.target.param)?,
+                })
+            })
+            .collect(),
     }
 }
 
@@ -491,7 +615,13 @@ fn instantiate(
                 master_mute,
                 aux,
                 console,
+                mono,
+                send_masters,
+                send_routes,
+                groups,
+                returns,
             } => {
+                let r = Ordering::Relaxed;
                 let console = console.map(|c| Console {
                     channels: if c.channels > 12 { 24 } else { 12 },
                     horizontal: c.horizontal,
@@ -499,19 +629,54 @@ fn instantiate(
                 let p = MixerParams::new(if console.is_some() {
                     CONSOLE_CHANNELS
                 } else {
-                    MIXER_CHANNELS
+                    MIXER_MAX_CHANNELS
                 });
+                if console.is_none() {
+                    p.set_count(if channels.is_empty() {
+                        MIXER_CHANNELS
+                    } else {
+                        channels.len()
+                    });
+                }
+                let mut names = Vec::new();
                 for (ch, c) in channels.iter().take(p.channels()).enumerate() {
                     p.fader[ch].set(c.fader.clamp(0.0, 1.0));
                     p.pan[ch].set(c.pan.clamp(-1.0, 1.0));
-                    p.mute[ch].store(c.mute, Ordering::Relaxed);
-                    p.solo[ch].store(c.solo, Ordering::Relaxed);
+                    p.mute[ch].store(c.mute, r);
+                    p.solo[ch].store(c.solo, r);
                     p.aux[ch].set(c.aux.clamp(0.0, 1.0));
+                    for (s, v) in c.sends.iter().take(SENDS - 1).enumerate() {
+                        p.send(s + 1)[ch].set(v.clamp(0.0, 1.0));
+                    }
+                    for (s, &v) in c.pre.iter().take(SENDS).enumerate() {
+                        p.pre[s][ch].store(v, r);
+                    }
+                    p.trim[ch].set(c.trim.clamp(-24.0, 24.0));
+                    p.phase[ch].store(c.phase, r);
+                    p.route[ch].store(c.route, r);
+                    names.push(c.name.clone());
                 }
                 p.master.set(master.clamp(0.0, 1.0));
-                p.master_mute.store(*master_mute, Ordering::Relaxed);
+                p.master_mute.store(*master_mute, r);
+                p.master_mono.store(*mono, r);
                 p.aux_master.set(aux.clamp(0.0, 1.0));
-                graph.add_mixer_with(pos, Arc::new(p), console, audio)
+                for (s, v) in send_masters.iter().take(SENDS - 1).enumerate() {
+                    p.send_master(s + 1).set(v.clamp(0.0, 1.0));
+                }
+                for (s, &v) in send_routes.iter().take(SENDS).enumerate() {
+                    p.send_route[s].store(v, r);
+                }
+                for (d, s) in groups.iter().zip(&p.groups) {
+                    d.apply(s);
+                }
+                for (d, s) in returns.iter().zip(&p.returns) {
+                    d.apply(s);
+                }
+                let id = graph.add_mixer_with(pos, Arc::new(p), console, audio);
+                if let Some(NodeKind::Mixer(m)) = graph.node_mut(id).map(|n| &mut n.kind) {
+                    m.names = names;
+                }
+                id
             }
             KindData::Plugin {
                 path,
@@ -650,6 +815,13 @@ pub fn restore(graph: &mut Graph, project: &Project, audio: &AudioHandle) -> usi
     }
     graph.tracks = layout(&project.tracks, &ids);
     graph.song = crate::song::from_data(&project.song, &ids);
+    for b in &project.midi_learn {
+        if let Some(&node) = ids.get(&b.node)
+            && let Some(param) = graph.node(node).and_then(|n| n.param_by_name(&b.param))
+        {
+            graph.bind(b.channel, b.cc, Target { node, param });
+        }
+    }
     project.nodes.len() - ids.len()
 }
 
