@@ -11,6 +11,13 @@
 //! body to change it, click it to turn CYCLE on or off. Click or drag on the
 //! lower half to move the playhead.
 //!
+//! Under the ruler the scene slices, one per scene of the song: drag on the
+//! strip to cut a slice (it goes to the first scene without one), drag its
+//! edges or body to change it, right-click it to pick its scene, cycle on it
+//! or take it away. Whenever the song recalls a scene (a step, or a scene
+//! clicked), its slice plays from its start on that beat, cycling; a scene
+//! without a slice is silent. Click a slice to recall its scene.
+//!
 //! Then a row per track, each in its own colour: on the left its header
 //! (name, what the file is and its tempo, M and S, the fader, pan and a
 //! meter; click the swatch for the next colour, × takes the track away), on
@@ -50,6 +57,50 @@ fn bpm_text(v: f32) -> String {
 
 /// Where a panel asks the app to set the board's tempo (read in `app.rs`).
 pub const TEMPO_REQUEST: &str = "stems-tempo-request";
+/// Where a panel asks the app to recall a song scene (its id; read in
+/// `app.rs`).
+pub const SCENE_REQUEST: &str = "stems-scene-request";
+/// Where the app leaves the song's scenes for the panels ([`Scenes`]).
+pub const SCENES: &str = "stems-scenes";
+
+#[derive(Clone, Debug)]
+pub struct SceneInfo {
+    pub id: u32,
+    pub name: String,
+    pub color: Color32,
+}
+
+/// The song's scenes, as the panels show them.
+#[derive(Clone, Debug, Default)]
+pub struct Scenes {
+    pub list: Vec<SceneInfo>,
+    /// The scene recalled by hand and coming (it blinks).
+    pub coming: Option<u32>,
+}
+
+impl Scenes {
+    pub fn get(&self, id: u32) -> Option<&SceneInfo> {
+        self.list.iter().find(|s| s.id == id)
+    }
+}
+
+/// Leaves `song`'s scenes for the Stems panels drawn this frame (`coming`:
+/// the scene recalled by hand and not yet in).
+pub fn publish_scenes(ctx: &egui::Context, song: &crate::song::Song, coming: Option<u32>) {
+    let scenes = Scenes {
+        list: song
+            .scenes
+            .iter()
+            .map(|s| SceneInfo {
+                id: s.id,
+                name: s.name.clone(),
+                color: super::song::scene_color(s.color),
+            })
+            .collect(),
+        coming,
+    };
+    ctx.data_mut(|d| d.insert_temp(Id::unique(SCENES), Arc::new(scenes)));
+}
 
 pub const W: f32 = 960.0;
 const PAD: f32 = 12.0;
@@ -61,7 +112,8 @@ const TRANSPORT_Y: [f32; 2] = [32.0, 54.0];
 const RULER_Y: [f32; 2] = [62.0, 84.0];
 /// The cycle strip is the ruler's upper part.
 const CYCLE_SPLIT: f32 = 71.0;
-const LANES_Y: f32 = 88.0;
+const SLICES_Y: [f32; 2] = [87.0, 105.0];
+const LANES_Y: f32 = 109.0;
 const LANE_H: f32 = 58.0;
 const LANE_GAP: f32 = 2.0;
 const OVERVIEW_H: f32 = 22.0;
@@ -180,6 +232,19 @@ enum Drag {
         from: f64,
     },
     Scrub,
+    /// Cutting a slice from this time (`k`: once it is made).
+    NewSlice {
+        from: f64,
+        k: Option<usize>,
+    },
+    /// Moving slice `k`'s start, end, or both, as [`Drag::Region`].
+    Slice {
+        k: usize,
+        edge: u8,
+        a: f64,
+        b: f64,
+        from: f64,
+    },
     Overview {
         scroll: f64,
         from: f32,
@@ -191,6 +256,8 @@ struct View {
     meters: [MeterState; TRACKS],
     drag: Option<Drag>,
     notice: Option<(String, f64, bool)>,
+    /// The slice the context menu is for (none: the strip).
+    menu: Option<usize>,
 }
 
 struct Panel<'a, 'b> {
@@ -207,6 +274,7 @@ struct Panel<'a, 'b> {
     length: f64,
     pos: f64,
     playing: bool,
+    scenes: Arc<Scenes>,
 }
 
 pub fn draw(v: &NodeView, id: NodeId, accent: Color32, m: &ModuleNode, out: bool) {
@@ -241,7 +309,13 @@ pub fn draw(v: &NodeView, id: NodeId, accent: Color32, m: &ModuleNode, out: bool
         p.data[data::SCROLL].set(scroll as f32);
     }
 
+    let scenes = v
+        .ui
+        .data(|d| d.get_temp::<Arc<Scenes>>(Id::unique(SCENES)))
+        .unwrap_or_default();
+    let blink = scenes.coming.is_some();
     let s = Panel {
+        scenes,
         v,
         id,
         p,
@@ -271,6 +345,7 @@ pub fn draw(v: &NodeView, id: NodeId, accent: Color32, m: &ModuleNode, out: bool
     s.transport(&mut view);
     s.corner(&mut view);
     s.ruler(&mut view);
+    s.slices(&mut view);
     s.tracks(&mut view);
     s.drops(&mut view);
     s.overview(&mut view);
@@ -278,6 +353,7 @@ pub fn draw(v: &NodeView, id: NodeId, accent: Color32, m: &ModuleNode, out: bool
     s.footer(&view);
 
     let busy = playing
+        || blink
         || st::loading(p)
         || view.meters.iter().any(|m| m.level > 1e-4 || m.peak > 1e-4)
         || view.notice.as_ref().is_some_and(|n| now - n.1 < NOTICE);
@@ -1005,6 +1081,305 @@ impl Panel<'_, '_> {
         resp.on_hover_text(tip);
     }
 
+    // -----------------------------------------------------------------------
+    // Scene slices
+    // -----------------------------------------------------------------------
+
+    /// The first scene of the song without a slice (0: none).
+    fn free_scene(&self) -> u32 {
+        self.scenes
+            .list
+            .iter()
+            .find(|s| st::slice_for(self.p, s.id).is_none())
+            .map_or(0, |s| s.id)
+    }
+
+    fn slices(&self, view: &mut View) {
+        let (v, p, z) = (self.v, self.p, self.z());
+        let [y0, y1] = SLICES_Y;
+        let ym = (y0 + y1) * 0.5;
+        let rect = self.area(y0, y1);
+        v.painter.rect_filled(rect, 2.0 * z, theme::INSET);
+        let paint = self.clipped(rect);
+        self.grid(&paint, y0, y1, false);
+
+        // On the left: the scene followed, and FREE.
+        let following = p.viz[viz::SCENE].get().max(0.0) as u32;
+        let active = p.viz[viz::SLICE].get();
+        let blink = (self.now * 3.0).fract() < 0.5;
+        if following > 0 {
+            let info = self.scenes.get(following);
+            let name = info.map_or_else(|| "scene".to_owned(), |s| s.name.clone());
+            let what = if active < 0.0 { " · silent" } else { "" };
+            let ink = info.map_or(theme::TEXT, |s| s.color);
+            v.painter.circle_filled(v.p(PAD + 3.0, ym), 3.0 * z, ink);
+            v.text(
+                PAD + 10.0,
+                ym,
+                Align2::LEFT_CENTER,
+                format!("{}{what}", clip_text(&name, 14)),
+                v.font(7.5),
+                ink,
+            );
+            let r = v.r(X0 - 8.0 - 34.0, y0 + 3.0, X0 - 8.0, y1 - 3.0);
+            if self
+                .small(
+                    "free",
+                    r,
+                    "FREE",
+                    false,
+                    self.accent,
+                    "Stop following the song's scene: play the timeline as set (the next scene recalled takes the node again)",
+                )
+                .clicked()
+            {
+                st::request(p, ask::FREE, 0.0);
+            }
+        } else {
+            v.text(
+                PAD,
+                ym,
+                Align2::LEFT_CENTER,
+                "SCENE SLICES",
+                v.font(7.0),
+                theme::TEXT_FAINT,
+            );
+        }
+
+        // The slices, in their scene's colour.
+        let list: Vec<(usize, st::Slice)> = st::slices(p).collect();
+        for &(k, s) in &list {
+            let info = self.scenes.get(s.scene);
+            let col = info.map_or(theme::TEXT_FAINT, |i| i.color);
+            let r = Rect::from_x_y_ranges(self.x_of(s.start)..=self.x_of(s.end), rect.y_range())
+                .shrink2(vec2(0.5 * z, 1.5 * z));
+            let on = active > 0.0 && active as usize == k + 1;
+            paint.rect_filled(r, 2.5 * z, alpha(col, if on { 0.95 } else { 0.4 }));
+            let coming = info.is_some_and(|i| self.scenes.coming == Some(i.id));
+            if on {
+                paint.rect_stroke(r, 2.5 * z, Stroke::new(1.4 * z, PLAYHEAD), StrokeKind::Inside);
+            } else if coming && blink {
+                paint.rect_stroke(r, 2.5 * z, Stroke::new(1.4 * z, col), StrokeKind::Inside);
+            } else if info.is_none() {
+                paint.rect_stroke(r, 2.5 * z, Stroke::new(1.0 * z, theme::TEXT_FAINT), StrokeKind::Inside);
+            }
+            if r.width() > 16.0 * z && 7.0 * z >= audioboard_ui::view::MIN_TEXT {
+                let label = info.map_or("no scene", |i| i.name.as_str());
+                self.clipped(r.intersect(rect)).text(
+                    pos2(r.left() + 4.0 * z, r.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    theme::font(7.0 * z),
+                    if on { theme::INSET } else { theme::TEXT },
+                );
+            }
+        }
+
+        // Pointer.
+        let resp =
+            v.ui.interact(rect, self.uid("slices"), Sense::click_and_drag());
+        let grab = 5.0 * z;
+        let hit = |q: Pos2| -> Option<(usize, st::Slice, u8)> {
+            list.iter().rev().find_map(|&(k, s)| {
+                let (xa, xb) = (self.x_of(s.start), self.x_of(s.end));
+                if (q.x - xa).abs() < grab {
+                    Some((k, s, 0))
+                } else if (q.x - xb).abs() < grab {
+                    Some((k, s, 1))
+                } else if q.x > xa && q.x < xb {
+                    Some((k, s, 2))
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(q) = resp.hover_pos() {
+            let icon = match hit(q) {
+                Some((.., 0 | 1)) => CursorIcon::ResizeHorizontal,
+                Some(_) => CursorIcon::Grab,
+                None => CursorIcon::Crosshair,
+            };
+            v.ui.ctx().set_cursor_icon(icon);
+        }
+        if resp.drag_started()
+            && let Some(q) = resp.interact_pointer_pos()
+        {
+            let t = self.t_of(q.x).max(0.0);
+            view.drag = Some(match hit(q) {
+                Some((k, s, edge)) => Drag::Slice {
+                    k,
+                    edge,
+                    a: s.start,
+                    b: s.end,
+                    from: t,
+                },
+                None => Drag::NewSlice {
+                    from: self.snap(t),
+                    k: None,
+                },
+            });
+        }
+        if resp.dragged()
+            && let Some(q) = resp.interact_pointer_pos()
+        {
+            let t = self.t_of(q.x).max(0.0);
+            match view.drag {
+                Some(Drag::NewSlice { from, k }) => {
+                    let b = self.snap(t);
+                    let (lo, hi) = if b < from { (b, from) } else { (from, b) };
+                    if hi > lo + 1e-3 {
+                        match k {
+                            Some(k) => {
+                                if let Some(s) = st::slice(p, k) {
+                                    st::set_slice(p, k, st::Slice { start: lo, end: hi, ..s });
+                                }
+                            }
+                            None => {
+                                let s = st::Slice {
+                                    start: lo,
+                                    end: hi,
+                                    scene: self.free_scene(),
+                                };
+                                match st::add_slice(p, s) {
+                                    Some(k) => {
+                                        view.drag = Some(Drag::NewSlice { from, k: Some(k) })
+                                    }
+                                    None => {
+                                        view.drag = None;
+                                        self.notify(
+                                            view,
+                                            format!("A node holds up to {} slices", st::SLICES),
+                                            true,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(Drag::Slice { k, edge, a, b, from }) => {
+                    let d = t - from;
+                    let (na, nb) = match edge {
+                        0 => (self.snap(a + d).min(b - 0.01), b),
+                        1 => (a, self.snap(b + d).max(a + 0.01)),
+                        _ => {
+                            let na = self.snap(a + d).max(0.0);
+                            (na, na + (b - a))
+                        }
+                    };
+                    if let Some(s) = st::slice(p, k) {
+                        st::set_slice(p, k, st::Slice { start: na.max(0.0), end: nb, ..s });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if resp.drag_stopped() {
+            if let Some(Drag::NewSlice { k: Some(k), .. }) = view.drag
+                && let Some(s) = st::slice(p, k)
+            {
+                let what = match self.scenes.get(s.scene) {
+                    Some(i) => format!("New slice: it plays in scene {}", i.name),
+                    None if self.scenes.list.is_empty() => {
+                        "New slice: make scenes in the song (S), then right-click it to pick one".to_owned()
+                    }
+                    None => "New slice: right-click it to pick its scene".to_owned(),
+                };
+                self.notify(view, what, false);
+            }
+            view.drag = None;
+        }
+        if resp.clicked()
+            && let Some(q) = resp.interact_pointer_pos()
+            && let Some((_, s, _)) = hit(q)
+        {
+            match self.scenes.get(s.scene) {
+                Some(i) => {
+                    let id = i.id;
+                    v.ui.data_mut(|d| d.insert_temp(Id::unique(SCENE_REQUEST), id));
+                }
+                None => self.notify(view, "Right-click the slice to pick its scene", false),
+            }
+        }
+        if resp.secondary_clicked() {
+            view.menu = resp
+                .interact_pointer_pos()
+                .and_then(&hit)
+                .map(|h| h.0);
+        }
+        let menu = view.menu;
+        egui::Popup::context_menu(&resp).show(|ui| self.slice_menu(ui, menu));
+        resp.on_hover_text(
+            "Scene slices: drag to cut one, drag its edges or body to change it · click a slice to recall its scene · right-click: its scene, cycle, delete",
+        );
+    }
+
+    fn slice_menu(&self, ui: &mut egui::Ui, k: Option<usize>) {
+        use super::canvas::menu_item;
+        let p = self.p;
+        let Some((k, s)) = k.and_then(|k| st::slice(p, k).map(|s| (k, s))) else {
+            match st::region(p) {
+                Some((a, b)) => {
+                    if menu_item(ui, "New slice from the cycle region", "") {
+                        let s = st::Slice {
+                            start: a,
+                            end: b,
+                            scene: self.free_scene(),
+                        };
+                        st::add_slice(p, s);
+                        ui.close();
+                    }
+                }
+                None => {
+                    ui.label(
+                        egui::RichText::new("Drag on the strip to cut a slice")
+                            .color(theme::TEXT_DIM)
+                            .size(11.0),
+                    );
+                }
+            }
+            if p.viz[viz::SCENE].get() > 0.0 && menu_item(ui, "Stop following the scene", "FREE") {
+                st::request(p, ask::FREE, 0.0);
+                ui.close();
+            }
+            return;
+        };
+        ui.label(
+            egui::RichText::new(format!("Slice {} · {} – {}", k + 1, clock(s.start), clock(s.end)))
+                .size(10.5)
+                .color(theme::ACCENT),
+        );
+        if self.scenes.list.is_empty() {
+            ui.label(
+                egui::RichText::new("No scenes yet: make them in the song (S)")
+                    .color(theme::TEXT_DIM)
+                    .size(11.0),
+            );
+        }
+        for info in &self.scenes.list {
+            let mark = if s.scene == info.id { "now" } else { "" };
+            if menu_item(ui, &format!("Plays in {}", info.name), mark) {
+                st::assign(p, k, info.id);
+                ui.close();
+            }
+        }
+        if s.scene != 0 && menu_item(ui, "No scene", "") {
+            st::assign(p, k, 0);
+            ui.close();
+        }
+        ui.separator();
+        if menu_item(ui, "Cycle on this slice", "") {
+            p.data[data::START].set(s.start as f32);
+            p.data[data::END].set(s.end as f32);
+            p.data[data::LOOP].set(1.0);
+            ui.close();
+        }
+        if menu_item(ui, "Delete the slice", "") {
+            st::remove_slice(p, k);
+            ui.close();
+        }
+    }
+
     /// Bar and beat lines over `y0..y1`, with the bar numbers on the ruler.
     fn grid(&self, paint: &Painter, y0: f32, y1: f32, numbers: bool) {
         let (v, z) = (self.v, self.z());
@@ -1710,7 +2085,7 @@ impl Panel<'_, '_> {
                     X1,
                     y,
                     Align2::RIGHT_CENTER,
-                    "ruler: drag the top to draw the cycle, click below to move the playhead · drag a region to move it · files are read from where they are",
+                    "ruler: drag the top to draw the cycle, below to move the playhead · scene strip: drag to cut a slice, right-click to pick its scene · files are read from where they are",
                     v.font(6.5),
                     theme::TEXT_FAINT,
                 );

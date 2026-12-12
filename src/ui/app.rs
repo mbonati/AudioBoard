@@ -1561,6 +1561,16 @@ impl eframe::App for AudioBoardApp {
             let (lo, hi) = crate::audio::params::TEMPO_RANGE;
             self.graph.tempo = bpm.clamp(lo, hi);
         }
+        // A Stems panel asked for a scene (a slice clicked); the scenes it shows.
+        if let Some(id) =
+            ui.data_mut(|d| d.remove_temp::<u32>(egui::Id::unique(super::stems::SCENE_REQUEST)))
+            && self.graph.song.scene(id).is_some()
+        {
+            let t = self.song_transport();
+            let send = self.player.recall(&self.graph, &self.graph.song, id, t);
+            self.song_send(send);
+        }
+        super::stems::publish_scenes(ui.ctx(), &self.graph.song, self.player.coming_scene());
         self.shared.tempo.set(self.graph.tempo);
         for node in &mut self.graph.nodes {
             node.update_meters(dt);

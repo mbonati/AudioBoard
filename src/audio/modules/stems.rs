@@ -37,6 +37,8 @@ use crate::audio::params::{FADER_UNITY, ParamSpec, Unit, fader_gain};
 
 /// Tracks a node holds.
 pub const TRACKS: usize = 8;
+/// Scene slices a node holds.
+pub const SLICES: usize = 16;
 /// The longest file kept, in seconds (longer ones are cut there).
 pub const MAX_SECONDS: f64 = 20.0 * 60.0;
 /// Frames a fine waveform column covers, and how many of them a coarse
@@ -70,6 +72,9 @@ pub mod data {
     pub const SELECTED: usize = 7;
     /// The view pages along with the playhead.
     pub const FOLLOW: usize = 8;
+    /// The scene the song last recalled (0: none), written with [`CUE`] by
+    /// the song's cues (see `song::scene_cue`).
+    pub const SCENE: usize = 9;
     pub const GLOBAL: usize = 10;
 
     /// In a track: its fader (0…1, unity at `FADER_UNITY`), pan (−1…1),
@@ -82,11 +87,26 @@ pub mod data {
     pub const COLOR: usize = 4;
     pub const OFFSET: usize = 5;
     pub const TRACK_LEN: usize = 6;
-    pub const LEN: usize = GLOBAL + super::TRACKS * TRACK_LEN;
+
+    /// After the tracks, the scene slices: each a part of the timeline (in
+    /// seconds; END ≤ START: none) and the song scene it plays in (0: none).
+    pub const SLICE_AT: usize = GLOBAL + super::TRACKS * TRACK_LEN;
+    pub const S_START: usize = 0;
+    pub const S_END: usize = 1;
+    pub const S_SCENE: usize = 2;
+    pub const SLICE_LEN: usize = 3;
+    /// Bumped (to the cue's id) by every song cue that recalls a scene.
+    pub const CUE: usize = SLICE_AT + super::SLICES * SLICE_LEN;
+    pub const LEN: usize = CUE + 1;
 
     /// Where track `t`'s setting `k` is.
     pub const fn track(t: usize, k: usize) -> usize {
         GLOBAL + t * TRACK_LEN + k
+    }
+
+    /// Where slice `i`'s setting `k` is.
+    pub const fn slice(i: usize, k: usize) -> usize {
+        SLICE_AT + i * SLICE_LEN + k
     }
 }
 
@@ -114,7 +134,9 @@ pub mod ask {
     pub const STOP: usize = 2;
     /// Move the playhead to the argument, in seconds.
     pub const SEEK: usize = 3;
-    pub const LEN: usize = 4;
+    /// Leave the song's scene: play the timeline as set again.
+    pub const FREE: usize = 4;
+    pub const LEN: usize = 5;
 }
 
 /// What the processor shows the panel.
@@ -129,7 +151,12 @@ pub mod viz {
     pub const ARG: usize = ASK + ask::LEN;
     /// Each track's peak since the panel last looked.
     pub const PEAK: usize = ARG + ask::LEN;
-    pub const END: usize = PEAK + TRACKS;
+    /// The slice playing for the song's scene, from 1 (0: none; −1: the
+    /// scene has no slice, so the node is silent).
+    pub const SLICE: usize = PEAK + TRACKS;
+    /// The song's scene the node follows (0: none).
+    pub const SCENE: usize = SLICE + 1;
+    pub const END: usize = SCENE + 1;
 }
 
 pub mod state {
@@ -546,6 +573,95 @@ pub fn paths(p: &ModuleParams) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Scene slices
+// ---------------------------------------------------------------------------
+
+/// A part of the timeline that plays, cycling, while the song is in a scene.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Slice {
+    pub start: f64,
+    pub end: f64,
+    /// The song scene's id (0: none yet).
+    pub scene: u32,
+}
+
+/// Slice `i`, if it is set.
+pub fn slice(p: &ModuleParams, i: usize) -> Option<Slice> {
+    if i >= SLICES {
+        return None;
+    }
+    let get = |k| p.data[data::slice(i, k)].get();
+    let (start, end) = (get(data::S_START).max(0.0) as f64, get(data::S_END) as f64);
+    (end > start + 1e-3).then(|| Slice {
+        start,
+        end,
+        scene: get(data::S_SCENE).max(0.0).round() as u32,
+    })
+}
+
+/// The slices set, with their index.
+pub fn slices(p: &ModuleParams) -> impl Iterator<Item = (usize, Slice)> + '_ {
+    (0..SLICES).filter_map(move |i| slice(p, i).map(|s| (i, s)))
+}
+
+/// The slice that plays in scene `scene`.
+pub fn slice_for(p: &ModuleParams, scene: u32) -> Option<(usize, Slice)> {
+    if scene == 0 {
+        return None;
+    }
+    slices(p).find(|(_, s)| s.scene == scene)
+}
+
+pub fn set_slice(p: &ModuleParams, i: usize, s: Slice) {
+    if i < SLICES {
+        p.data[data::slice(i, data::S_START)].set(s.start.max(0.0) as f32);
+        p.data[data::slice(i, data::S_END)].set(s.end as f32);
+        p.data[data::slice(i, data::S_SCENE)].set(s.scene as f32);
+    }
+}
+
+/// A new slice in the first free place (none when all are taken). Another
+/// slice of the same scene gives it up.
+pub fn add_slice(p: &ModuleParams, s: Slice) -> Option<usize> {
+    let i = (0..SLICES).find(|&i| slice(p, i).is_none())?;
+    assign(p, i, s.scene);
+    set_slice(p, i, s);
+    Some(i)
+}
+
+/// Gives slice `i` to scene `scene`: a scene plays one slice, so the one it
+/// had is left without a scene.
+pub fn assign(p: &ModuleParams, i: usize, scene: u32) {
+    if scene != 0 {
+        for (k, _) in slices(p).filter(|(k, s)| *k != i && s.scene == scene).collect::<Vec<_>>() {
+            p.data[data::slice(k, data::S_SCENE)].set(0.0);
+        }
+    }
+    if i < SLICES {
+        p.data[data::slice(i, data::S_SCENE)].set(scene as f32);
+    }
+}
+
+pub fn remove_slice(p: &ModuleParams, i: usize) {
+    if i < SLICES {
+        for k in 0..data::SLICE_LEN {
+            p.data[data::slice(i, k)].set(0.0);
+        }
+    }
+}
+
+/// What a song cue recalling scene `scene` (0: leaving the scenes) writes
+/// into a Stems node's data: the scene, and the cue's id so that the node
+/// sees the recall even when the scene is the same.
+pub fn cue_sets(scene: u32, cue: u32) -> [(usize, f32); 2] {
+    [
+        (data::SCENE, scene as f32),
+        // Kept exact in an f32; any change will do.
+        (data::CUE, (cue % (1 << 23)) as f32 + 1.0),
+    ]
+}
+
+// ---------------------------------------------------------------------------
 // Processor
 // ---------------------------------------------------------------------------
 
@@ -570,11 +686,18 @@ pub struct Stems {
     master: bool,
     /// Each track's gains now, left and right.
     gains: [[f32; 2]; TRACKS],
+    /// The last song cue seen (`data::CUE`).
+    cue: f32,
+    /// The song's scene the node follows (none: it plays as set), and the
+    /// beat it came in on.
+    scene: Option<u32>,
+    scene_beat: f64,
 }
 
 impl Stems {
     pub fn new(params: Arc<ModuleParams>, sample_rate: f32) -> Self {
         let seen = std::array::from_fn(|k| params.viz[viz::ASK + k].get());
+        let cue = params.data[data::CUE].get();
         Self {
             params,
             sr: sample_rate.max(1.0),
@@ -587,6 +710,9 @@ impl Stems {
             ghost: None,
             master: false,
             gains: [[0.0; 2]; TRACKS],
+            cue,
+            scene: None,
+            scene_beat: 0.0,
         }
     }
 
@@ -612,16 +738,29 @@ impl Stems {
     }
 
     /// Where the board's song position falls on the timeline: its time,
-    /// folded into the region when it cycles.
-    fn chase(&self, ctx: &ProcessCtx, cycle: Option<(f64, f64)>) -> f64 {
-        let t = ctx.beat.max(0.0) * 60.0 / ctx.tempo().max(1.0);
+    /// folded into the region when it cycles. In a scene's slice
+    /// (`sliced`), the time since the scene came in, folded into the slice.
+    fn chase(&self, ctx: &ProcessCtx, cycle: Option<(f64, f64)>, sliced: bool) -> f64 {
+        let secs = 60.0 / ctx.tempo().max(1.0);
+        if sliced && let Some((a, b)) = cycle {
+            let t = (ctx.beat - self.scene_beat).max(0.0) * secs;
+            return a + t.rem_euclid((b - a).max(1e-3));
+        }
+        let t = ctx.beat.max(0.0) * secs;
         match cycle {
             Some((a, b)) if t >= b => a + (t - a).rem_euclid(b - a),
             _ => t,
         }
     }
 
-    fn command(&mut self, k: usize, arg: f32, ctx: &ProcessCtx, cycle: Option<(f64, f64)>) {
+    fn command(
+        &mut self,
+        k: usize,
+        arg: f32,
+        ctx: &ProcessCtx,
+        cycle: Option<(f64, f64)>,
+        sliced: bool,
+    ) {
         let p = self.params.clone();
         let end = self.end();
         match k {
@@ -630,7 +769,7 @@ impl Stems {
                     return;
                 }
                 let at = if flag(&p, data::SYNC) && ctx.playing {
-                    self.chase(ctx, cycle)
+                    self.chase(ctx, cycle, sliced)
                 } else if end > 0.0 && self.pos >= end - 1e-3 {
                     cycle.map_or(0.0, |c| c.0)
                 } else {
@@ -659,6 +798,7 @@ impl Stems {
                     self.pos = to;
                 }
             }
+            ask::FREE => self.scene = None,
             _ => {}
         }
     }
@@ -678,16 +818,40 @@ impl Processor for Stems {
         self.lanes = lanes;
 
         let sync = flag(&p, data::SYNC);
-        let cycle = if flag(&p, data::LOOP) {
-            region(&p)
-        } else {
-            None
+
+        // The song's scene: its slice plays, cycling, from the cue's beat.
+        let cue = p.data[data::CUE].get();
+        let entered = cue != self.cue;
+        if entered {
+            self.cue = cue;
+            let s = p.data[data::SCENE].get().max(0.0).round() as u32;
+            self.scene = (s > 0).then_some(s);
+            self.scene_beat = ctx.beat;
+        }
+        let slice = self.scene.and_then(|s| slice_for(&p, s));
+        // A scene without a slice is silent, unless the node has none at all.
+        let hushed = self.scene.is_some() && slice.is_none() && slices(&p).next().is_some();
+        let sliced = slice.is_some();
+        let cycle = match slice {
+            Some((_, s)) => Some((s.start, s.end)),
+            None if flag(&p, data::LOOP) => region(&p),
+            None => None,
         };
+        if entered && let Some((_, s)) = slice {
+            if self.state == state::PLAYING {
+                self.jump(s.start);
+            } else {
+                self.pos = s.start;
+            }
+        }
 
         // The board's transport.
         if sync {
             if ctx.playing && (!self.master || ctx.restart) {
-                let at = self.chase(ctx, cycle);
+                if sliced {
+                    self.scene_beat = ctx.beat;
+                }
+                let at = self.chase(ctx, cycle, sliced);
                 if self.state == state::PLAYING {
                     self.jump(at);
                 } else {
@@ -705,7 +869,7 @@ impl Processor for Stems {
             let c = p.viz[viz::ASK + k].get();
             if c != self.seen[k] {
                 self.seen[k] = c;
-                self.command(k, p.viz[viz::ARG + k].get(), ctx, cycle);
+                self.command(k, p.viz[viz::ARG + k].get(), ctx, cycle, sliced);
             }
         }
 
@@ -713,6 +877,13 @@ impl Processor for Stems {
         for ch in out.iter_mut() {
             ch[..n].fill(0.0);
         }
+
+        p.viz[viz::SLICE].set(match slice {
+            Some((i, _)) => i as f32 + 1.0,
+            None if hushed => -1.0,
+            None => 0.0,
+        });
+        p.viz[viz::SCENE].set(self.scene.unwrap_or(0) as f32);
 
         let Some(lanes) = self.lanes.clone() else {
             p.viz[viz::STATE].set(self.state as f32);
@@ -722,7 +893,7 @@ impl Processor for Stems {
         let end = length(&p, &lanes);
 
         // Each track's gains, ramped over the block.
-        let level = p.get(LEVEL);
+        let level = if hushed { 0.0 } else { p.get(LEVEL) };
         let solo = (0..lanes.len()).any(|t| get(&p, t, data::SOLO) > 0.5);
         let mut from = [[0.0f32; 2]; TRACKS];
         let mut step = [[0.0f32; 2]; TRACKS];
@@ -803,11 +974,13 @@ impl Processor for Stems {
                 if playing {
                     let before = self.pos;
                     self.pos += dt;
+                    // A slice always cycles, even when the playhead was past
+                    // its end (the slice was moved under it).
                     if let Some((a, b)) = cycle
-                        && before < b
+                        && (before < b || sliced)
                         && self.pos >= b
                     {
-                        let to = a + (self.pos - b);
+                        let to = a + (self.pos - b).rem_euclid((b - a).max(1e-3));
                         self.jump(to);
                     } else if cycle.is_none() && end > 0.0 && self.pos >= end {
                         self.stop(Some(end));
@@ -943,6 +1116,97 @@ mod tests {
         request(&r.p, ask::PLAY, 0.0);
         r.run(blocks(0.25), false, false);
         assert!(r.pos() < 0.3, "{}", r.pos());
+    }
+
+    /// A song cue recalling `scene`, as `song::scene_cue` writes it.
+    fn recall(p: &ModuleParams, scene: u32, cue: u32) {
+        for (i, v) in cue_sets(scene, cue) {
+            p.data[i].set(v);
+        }
+    }
+
+    #[test]
+    fn plays_the_slice_of_the_scene_recalled() {
+        let mut r = Rig::new(8.0);
+        add_slice(&r.p, Slice { start: 2.0, end: 3.0, scene: 1 });
+        add_slice(&r.p, Slice { start: 5.0, end: 6.0, scene: 2 });
+        // Without a scene the timeline plays as set.
+        r.run(blocks(0.5), true, true);
+        assert!((r.pos() - 0.5).abs() < 0.01, "{}", r.pos());
+
+        // Scene 1 comes in: its slice from its start, cycling.
+        recall(&r.p, 1, 1);
+        r.run(blocks(0.25), true, false);
+        assert!((r.pos() - 2.25).abs() < 0.01, "{}", r.pos());
+        assert_eq!(r.p.viz[viz::SLICE].get(), 1.0);
+        assert_eq!(r.p.viz[viz::SCENE].get(), 1.0);
+        r.run(blocks(1.0), true, false);
+        assert!((r.pos() - 2.25).abs() < 0.01, "cycled: {}", r.pos());
+        let heard = r.run(1, true, false);
+        assert!(heard > 0.2 && heard < 0.4, "the ramp around 2.25 s of 8: {heard}");
+
+        // Scene 2: the other slice.
+        recall(&r.p, 2, 2);
+        r.run(blocks(0.5), true, false);
+        assert!((r.pos() - 5.5).abs() < 0.01, "{}", r.pos());
+
+        // The same scene recalled again starts its slice over.
+        recall(&r.p, 2, 3);
+        r.run(blocks(0.1), true, false);
+        assert!((r.pos() - 5.1).abs() < 0.01, "{}", r.pos());
+
+        // A scene without a slice is silent, the playhead running on.
+        recall(&r.p, 3, 4);
+        r.run(4, true, false);
+        assert_eq!(r.p.viz[viz::SLICE].get(), -1.0);
+        assert_eq!(r.run(1, true, false), 0.0);
+        assert_eq!(r.state(), state::PLAYING);
+
+        // The board stops and starts again: the scene's slice from its start.
+        recall(&r.p, 1, 5);
+        r.run(2, true, false);
+        r.run(2, false, false);
+        r.beat = 0.0;
+        r.run(blocks(0.5), true, true);
+        assert!((r.pos() - 2.5).abs() < 0.01, "{}", r.pos());
+
+        // PAUSE and PLAY while the board plays: back where the slice is.
+        request(&r.p, ask::PAUSE, 0.0);
+        r.run(blocks(1.25), true, false);
+        request(&r.p, ask::PLAY, 0.0);
+        r.run(1, true, false);
+        assert!((r.pos() - 2.75).abs() < 0.01, "1.75 s into a 1 s slice: {}", r.pos());
+
+        // FREE: the timeline as set again, from where it is.
+        request(&r.p, ask::FREE, 0.0);
+        r.run(blocks(1.0), true, false);
+        assert_eq!(r.p.viz[viz::SLICE].get(), 0.0);
+        assert!(r.pos() > 3.5, "past the slice: {}", r.pos());
+
+        // Leaving the scenes (scene 0) does the same.
+        recall(&r.p, 2, 6);
+        r.run(2, true, false);
+        recall(&r.p, 0, 7);
+        r.run(2, true, false);
+        assert_eq!(r.p.viz[viz::SCENE].get(), 0.0);
+    }
+
+    #[test]
+    fn a_scene_plays_one_slice() {
+        let p = ModuleParams::new(ModuleKind::Stems);
+        let a = add_slice(&p, Slice { start: 0.0, end: 1.0, scene: 4 }).unwrap();
+        let b = add_slice(&p, Slice { start: 1.0, end: 2.0, scene: 4 }).unwrap();
+        assert_eq!(slice(&p, a).unwrap().scene, 0, "given up to the new one");
+        assert_eq!(slice_for(&p, 4).map(|s| s.0), Some(b));
+        assign(&p, a, 4);
+        assert_eq!(slice_for(&p, 4).map(|s| s.0), Some(a));
+        assert_eq!(slice(&p, b).unwrap().scene, 0);
+        remove_slice(&p, a);
+        assert!(slice(&p, a).is_none() && slice_for(&p, 4).is_none());
+        for _ in 0..SLICES - 1 {
+            assert!(add_slice(&p, Slice { start: 0.0, end: 1.0, scene: 0 }).is_some());
+        }
+        assert!(add_slice(&p, Slice { start: 0.0, end: 1.0, scene: 0 }).is_none(), "full");
     }
 
     #[test]

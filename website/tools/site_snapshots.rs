@@ -258,6 +258,7 @@ mod site_snap {
                 time: Some(f as f64 / 60.0),
                 ..Default::default()
             };
+            crate::ui::stems::publish_scenes(&ctx, &s.g.song, None);
             let (g, a) = (&mut s.g, &s.a);
             let mut out = ctx.run_ui(input, |ui| editor.show(ui, g, a));
             apply(&mut texs, &out.textures_delta);
@@ -783,6 +784,24 @@ mod site_snap {
             p.data[data::END].set((beat * 16.0) as f32);
             p.data[data::LOOP].set(1.0);
             p.data[data::SELECTED].set(0.0);
+            // A song of three scenes, each with its slice; Verse plays.
+            let mut song = crate::song::Song::default();
+            let names = ["Intro", "Verse", "Chorus"];
+            let ids: Vec<u32> = names
+                .iter()
+                .map(|n| {
+                    let id = song.add_scene(Default::default());
+                    song.scene_mut(id).unwrap().name = n.to_string();
+                    id
+                })
+                .collect();
+            s.g.song = song;
+            for (k, (a, b)) in [(0.0, 8.0), (8.0, 16.0), (16.0, 24.0)].into_iter().enumerate() {
+                stm::add_slice(&p, stm::Slice { start: beat * a, end: beat * b, scene: ids[k] });
+            }
+            for (i, v) in stm::cue_sets(ids[1], 1) {
+                p.data[i].set(v);
+            }
             node_shot("stems", 150, &mut s, id);
         }
         // Orrery: every ring brought in, two of them turned; then CYCLE, a

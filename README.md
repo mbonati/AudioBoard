@@ -609,6 +609,14 @@ colour.
 - **Tempo detection.** When a file loads, its tempo and first beat are detected (onset strength,
   autocorrelation, then a comb of beats fitted to the onsets). The header shows it; **→ TEMPO** sets the board's
   tempo to the selected track's, **ALIGN** moves the track so its first beat falls on bar 1.
+- **Scene slices.** The strip under the ruler ties parts of the timeline to the song's scenes (see Song Mode):
+  drag on it to cut a **slice** (up to 16; it goes to the first scene without one, in that scene's colour),
+  drag its edges or body to change it, right-click it to pick its scene, put the cycle on it or delete it. A
+  scene plays one slice. Whenever the song recalls a scene (a step coming in, or a scene's pad clicked), its
+  slice plays from its start on that very beat, cycling for as long as the scene lasts; a scene without a slice
+  is silent (unless the node has no slices at all, then it plays as set). Click a slice to recall its scene.
+  The header shows the scene followed; **FREE** lets go of it, back to the timeline (so does switching the song
+  off). With **SYNC**, Start plays the slice of the start step's scene from its start.
 - **View.** − + and **FIT** zoom; the strip at the bottom shows the whole timeline, drag it to scroll.
   **FOLLOW** pages the view along with the playhead.
 
@@ -1763,6 +1771,8 @@ Nullpunkt's lanes, Pops 66's rhythm, pattern and mutes, Fjord's lanes, Vesper's 
 settings and Iris's picture; and for every Mixer and Console the faders, pans, AUX sends, mutes, solos and
 masters. What isn't a pattern stays as it is: a MIDI Looper's recordings, Orrery's pattern buttons, Pops 66's
 user patterns, Fjord's bank, the size of a panel, and plugins (VST3, Audio Units), which keep their own state.
+A Stems node plays, in each scene, the slice of its timeline given to that scene (see Stems): an arrangement
+of stems follows the song, Intro, Verse, Chorus…, each part landing on its step's first bar.
 - **+ NEW** keeps the board as a new scene (A, B, C…) and adds a step that plays it at the end of the song,
   so a song can be made by setting the board up, + NEW, changing it, + NEW again…
 - Click a scene's pad to **recall** it: at once while stopped, on the next bar while playing (it blinks
