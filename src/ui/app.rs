@@ -179,6 +179,8 @@ pub struct AudioBoardApp {
     overloads: (u32, f64),
     /// The output limiter's deepest reduction shown (dB), and since when.
     limiting: (f32, f64),
+    /// Cores, CPU and memory, for the status bar and its popover.
+    resources: super::resources::Resources,
     /// Recording the board, and exporting the take.
     recorder: Recorder,
     export: ExportWindow,
@@ -266,6 +268,7 @@ impl AudioBoardApp {
             peak_load: (0.0, f64::NEG_INFINITY),
             overloads: (0, f64::NEG_INFINITY),
             limiting: (0.0, f64::NEG_INFINITY),
+            resources: Default::default(),
             #[cfg(target_os = "macos")]
             window: super::macos::NativeWindow::new(cc),
         }
@@ -1507,13 +1510,50 @@ impl AudioBoardApp {
                 theme::TEXT_DIM
             }
         };
-        ui.label(
+        let click = |ui: &mut Ui, text: RichText| {
+            ui.add(egui::Label::new(text).sense(Sense::click()))
+                .on_hover_cursor(CursorIcon::PointingHand)
+        };
+        let peak = click(
+            ui,
             item(format!("peak {:>3.0}%", self.peak_load.0 * 100.0)).color(color(self.peak_load.0)),
         )
         .on_hover_text(
-            "The heaviest audio callback of the last seconds: near 100% the audio drops out",
+            "The heaviest audio callback of the last seconds: near 100% the audio drops out.\nClick for every figure.",
         );
-        ui.label(item(format!("DSP {:>4.1}%", load * 100.0)).color(color(load)));
+        let dsp = click(ui, item(format!("DSP {:>4.1}%", load * 100.0)).color(color(load)))
+            .on_hover_text("Time spent rendering audio, over the time available.\nClick for every figure.");
+
+        // Cores the engine works on, and the popover with every figure.
+        self.resources.update(now, &self.shared);
+        let threads = self.shared.cpu.threads.load(Ordering::Relaxed).max(1);
+        let used = self.resources.cores().clamp(1, threads);
+        let cores = click(
+            ui,
+            item(format!("{used}/{threads} cores")).color(if used > 1 {
+                theme::METER_GREEN
+            } else {
+                theme::TEXT_DIM
+            }),
+        )
+        .on_hover_text(
+            "Cores the audio engine works on now, of those it may use: a heavy\npatch's independent branches run side by side. Click for every figure.",
+        );
+        let stats = egui::Id::unique("resource_stats");
+        let toggle = peak.clicked() || dsp.clicked() || cores.clicked();
+        let figures = super::resources::AudioFigures {
+            peak: self.peak_load.0,
+            limiting: self.limiting.0,
+            sample_rate: self.audio.info.sample_rate,
+            input: self.audio.info.input.is_some(),
+        };
+        egui::Popup::from_response(&cores)
+            .id(stats)
+            .open_memory(toggle.then_some(egui::SetOpenCommand::Toggle))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .align(egui::RectAlign::TOP_END)
+            .gap(6.0)
+            .show(|ui| self.resources.show(ui, &self.shared, &figures));
 
         // The output limiter, while it works.
         let reduction = self.shared.limiting.take();
@@ -1549,8 +1589,9 @@ impl AudioBoardApp {
 const AMBIENT_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 
 impl eframe::App for AudioBoardApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let (dt, now) = ui.input(|i| (i.stable_dt.min(0.1), i.time));
+        self.resources.frame(frame.info().cpu_usage);
         self.file_shortcuts(ui, now);
         self.poll_midi(ui, now);
         self.song_tick(ui, now);

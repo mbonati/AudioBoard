@@ -1737,6 +1737,6 @@ impl Graph {
                 }
             }
         }
-        audio.send(Command::SetTopology(Box::new(Topology { order })));
+        audio.send(Command::SetTopology(Box::new(Topology::new(order))));
     }
 }

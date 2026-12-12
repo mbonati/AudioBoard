@@ -14360,3 +14360,47 @@ fn stormo_full_swarm_runs_faster_than_real_time() {
     eprintln!("full swarm: {secs:.3} s for 1 s");
     assert!(secs < limit, "1 s of a full swarm took {secs:.2} s");
 }
+
+/// Spread over several cores, the engine plays exactly the samples it plays
+/// on one: many branches side by side, MIDI cables, nodes resting unheard,
+/// a bypass switched halfway, sinks summed into the device.
+#[test]
+fn several_cores_render_the_same_samples_as_one() {
+    let render = |parallel: bool| {
+        let (mut g, a, mut e) = setup();
+        crate::perf::wide_patch(&mut g, &a, 2);
+        if parallel {
+            e.force_parallel(3);
+        } else {
+            e.set_parallel(false);
+        }
+        let mut out = render_buf(&mut e, 48_000);
+        let filter = g.nodes.iter().find(|n| {
+            matches!(&n.kind, NodeKind::Module(m) if m.params.kind == ModuleKind::Filter)
+        });
+        filter.expect("a filter").set_bypass(true);
+        // Past two seconds, so the unheard voice rests.
+        out.extend(render_buf(&mut e, 72_000));
+        // What the status bar shows.
+        let cpu = &a.shared.cpu;
+        assert_eq!(cpu.resting.load(Ordering::Relaxed), 2, "the unheard voice rests");
+        assert!(cpu.running.load(Ordering::Relaxed) > 40);
+        let (threads, cores) = (cpu.threads.load(Ordering::Relaxed), cpu.cores.load(Ordering::Relaxed));
+        if parallel {
+            assert_eq!(threads, 4, "the audio thread and three workers");
+            assert!((2..=4).contains(&cores), "several cores ran nodes: {cores}");
+        } else {
+            assert_eq!((threads, cores), (1, 1));
+        }
+        (out, e.parallel_passes())
+    };
+    let (one, _) = render(false);
+    assert!(one.iter().any(|s| s.abs() > 1e-3), "the patch plays");
+    let (many, spread) = render(true);
+    assert!(spread > 100, "passes ran on several cores: {spread}");
+    let differ = one
+        .iter()
+        .zip(&many)
+        .position(|(a, b)| a.to_bits() != b.to_bits());
+    assert_eq!(differ, None, "several cores differ from one");
+}

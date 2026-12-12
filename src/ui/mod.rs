@@ -29,6 +29,7 @@ pub mod preset_menu;
 pub mod prism;
 pub mod quartz;
 pub mod recent;
+pub mod resources;
 pub mod settings;
 pub mod sibyl;
 pub mod song;

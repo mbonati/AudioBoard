@@ -9,17 +9,21 @@
 //! state stays in cache, and plugins get the pass in one call (some cost a
 //! lot per call, whatever its length). Built-in nodes still run in blocks of
 //! [`BLOCK`] frames inside the pass.
+//!
+//! A heavy patch's independent branches run side by side on several cores
+//! (see `parallel` and [`PARALLEL`]), with the same samples as on one.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use cpal::{FromSample, Sample};
 
 use super::cue::{Cue, KeyShift};
+use super::parallel::{self, Pool, Schedule};
 use super::params::{EngineShared, TEMPO_RANGE};
 use super::sync::{self, Follow, Timeline};
 
@@ -213,6 +217,277 @@ pub struct TopoEntry {
 #[derive(Default)]
 pub struct Topology {
     pub order: Vec<TopoEntry>,
+    plan: Plan,
+}
+
+/// What the engine needs to run `order`, worked out on the UI thread.
+#[derive(Default)]
+struct Plan {
+    /// Each node's sources, as places in `order`.
+    sources: Box<[Sources]>,
+    /// Who waits for whom, to run independent nodes on several cores.
+    schedule: Schedule,
+    /// Per pass: each node's slot (null: not in the engine).
+    slots: Box<[AtomicPtr<Slot>]>,
+    /// Per pass: the node ran (it isn't resting, it exists).
+    ran: Box<[AtomicBool]>,
+}
+
+/// A node's sources: for each input port (place in `order`, output port),
+/// and the MIDI input's.
+struct Sources {
+    audio: [Option<(u32, usize)>; MAX_INPUTS],
+    midi: Option<u32>,
+}
+
+impl Topology {
+    /// `order` sorted so every node comes after its sources (a source that
+    /// doesn't, which a sort never makes, is taken as unplugged).
+    pub fn new(order: Vec<TopoEntry>) -> Self {
+        let place: HashMap<NodeId, u32> = order
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id, i as u32))
+            .collect();
+        let before = |i: usize, id: NodeId| place.get(&id).copied().filter(|&p| (p as usize) < i);
+        let sources: Box<[Sources]> = order
+            .iter()
+            .enumerate()
+            .map(|(i, e)| Sources {
+                audio: e
+                    .inputs
+                    .map(|src| src.and_then(|(id, port)| before(i, id).map(|p| (p, port)))),
+                midi: e.midi_input.and_then(|id| before(i, id)),
+            })
+            .collect();
+        let deps: Vec<Vec<u32>> = sources
+            .iter()
+            .map(|s| {
+                s.audio
+                    .iter()
+                    .flatten()
+                    .map(|&(p, _)| p)
+                    .chain(s.midi)
+                    .collect()
+            })
+            .collect();
+        let n = order.len();
+        Self {
+            order,
+            plan: Plan {
+                sources,
+                schedule: Schedule::new(&deps),
+                slots: (0..n)
+                    .map(|_| AtomicPtr::new(std::ptr::null_mut()))
+                    .collect(),
+                ran: (0..n).map(|_| AtomicBool::new(false)).collect(),
+            },
+        }
+    }
+}
+
+/// One thread's buffers for gathering a node's inputs.
+pub struct Scratch {
+    /// One block's inputs, for built-in nodes.
+    inputs: Box<Inputs>,
+    /// A whole pass's input 0 and MIDI, for nodes that take passes.
+    pass_audio: Box<[Buf]>,
+    pass_midi: Box<[MidiBuf]>,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            inputs: Box::new(Inputs {
+                bufs: [[[0.0; BLOCK]; 2]; MAX_INPUTS],
+                connected: [false; MAX_INPUTS],
+                midi: MidiBuf::default(),
+                midi_connected: false,
+            }),
+            pass_audio: vec![[[0.0; BLOCK]; 2]; PASS_BLOCKS].into_boxed_slice(),
+            pass_midi: vec![MidiBuf::default(); PASS_BLOCKS].into_boxed_slice(),
+        }
+    }
+}
+
+/// Everything a node's pass depends on besides its own state and inputs.
+#[derive(Clone, Copy)]
+struct PassParams {
+    ctx: ProcessCtx,
+    frames: usize,
+    blocks: usize,
+    bypass_step: f32,
+    resume_step: f32,
+    unheard_limit: usize,
+    rests: bool,
+}
+
+/// Runs the nodes of a pass on several cores (see `parallel`): unless
+/// [`PARALLEL`] is off or `AUDIOBOARD_THREADS=1`, once the patch takes more
+/// than [`PARALLEL_LOAD`] of real time on one core, and its graph has
+/// branches that can run side by side.
+pub const PARALLEL: bool = true;
+
+/// Share of real time (on one core) above which a patch is spread over
+/// several cores; it goes back to one below half of it. Under it, waking
+/// the workers costs more than they win.
+pub const PARALLEL_LOAD: f32 = 0.10;
+
+/// The worker threads, shared by every engine (one at a time; see
+/// [`parallel::Pool::claim`]). Made on the UI thread with the first engine.
+static POOL: OnceLock<Option<Pool<Scratch>>> = OnceLock::new();
+
+fn init_pool() -> Option<&'static Pool<Scratch>> {
+    POOL.get_or_init(|| {
+        let threads = std::env::var("AUDIOBOARD_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(parallel::default_threads);
+        (PARALLEL && threads > 1).then(|| Pool::new(threads - 1, Scratch::new))
+    })
+    .as_ref()
+}
+
+/// How the engine spreads passes over cores.
+struct Threads {
+    /// The workers (none: one core only).
+    pool: Option<&'static Pool<Scratch>>,
+    /// Off: always on the audio thread alone.
+    allowed: bool,
+    /// See [`PARALLEL_LOAD`] (0: always, when the graph allows).
+    threshold: f32,
+    /// Share of real time spent in nodes (all cores together), smoothed.
+    load: f32,
+    on: bool,
+    /// Passes run on several cores, for the tests.
+    #[cfg(test)]
+    spread: usize,
+}
+
+/// Its slot, if the node at `place` is in the engine.
+///
+/// # Safety
+/// Nobody may be changing that slot: the node has run this pass (or
+/// rests), as every source of a running node has.
+unsafe fn slot_at(plan: &Plan, place: u32) -> Option<&Slot> {
+    let p = plan.slots[place as usize].load(Ordering::Relaxed);
+    // SAFETY: the caller's.
+    (!p.is_null()).then(|| unsafe { &*p })
+}
+
+/// Runs node `i` of `topo` over the pass, with `scratch` for its inputs.
+/// Called once per node and pass, after its sources, on whatever thread.
+fn run_node(topo: &Topology, i: usize, p: &PassParams, scratch: &mut Scratch) {
+    let plan = &topo.plan;
+    let entry = &topo.order[i];
+    let src = &plan.sources[i];
+    plan.ran[i].store(false, Ordering::Relaxed);
+    let ptr = plan.slots[i].load(Ordering::Relaxed);
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: each node runs once a pass, on one thread, and nothing else
+    // reads its slot until it is done (its readers wait for it, the engine
+    // for the whole pass); its sources are other nodes (places before it).
+    let slot = unsafe { &mut *ptr };
+    // SAFETY: sources come before `i`, so they have run (and are only read).
+    let source = |place: u32| unsafe { slot_at(plan, place) };
+    if entry.heard {
+        if slot.unheard >= p.unheard_limit {
+            slot.fade = 0.0;
+        }
+        slot.unheard = 0;
+    } else if slot.unheard >= p.unheard_limit && p.rests {
+        // Resting: what reads its outputs isn't heard either, so it rests
+        // too (it stopped being heard no later than this).
+        return;
+    } else {
+        slot.unheard += p.frames;
+    }
+    let Scratch {
+        inputs,
+        pass_audio,
+        pass_midi,
+    } = scratch;
+    let blocks = p.blocks;
+    let len = |k: usize| (p.frames - k * BLOCK).min(BLOCK);
+    let pass = p.ctx;
+    #[cfg(test)]
+    let _timing = profile::Timing::start(entry.id);
+    if slot.proc.wants_pass() {
+        // Input 0 and the MIDI input for the whole pass, then one call.
+        let audio = src.audio[0].and_then(|(place, port)| source(place).map(|s| (s, port)));
+        if let Some((up, port)) = audio {
+            for (k, buf) in pass_audio[..blocks].iter_mut().enumerate() {
+                *buf = up.outputs[k][port];
+            }
+        }
+        let midi = src.midi.and_then(source).filter(|s| !s.midi.is_empty());
+        for (k, buf) in pass_midi[..blocks].iter_mut().enumerate() {
+            match midi {
+                Some(up) => buf.copy_from(&up.midi[k]),
+                None => buf.clear(),
+            }
+        }
+        let connected = audio.is_some();
+        let pass_inputs = PassInputs {
+            audio: connected.then(|| &pass_audio[..blocks]),
+            midi: &pass_midi[..blocks],
+            midi_connected: entry.midi_input.is_some(),
+        };
+        slot.proc
+            .process_pass(&pass, &pass_inputs, &mut slot.outputs[..blocks], p.frames);
+        for k in 0..blocks {
+            slot.blend_bypass(k, connected.then(|| &pass_audio[k]), len(k), p.bypass_step);
+            slot.fade_in(k, len(k), p.resume_step);
+        }
+    } else {
+        for k in 0..blocks {
+            let n = len(k);
+            // Copy connected inputs; unconnected ones are only flagged,
+            // since processors read inputs through `connected`.
+            for (j, up) in src.audio.iter().enumerate() {
+                let upstream =
+                    up.and_then(|(place, port)| source(place).and_then(|s| s.outputs[k].get(port)));
+                inputs.connected[j] = upstream.is_some();
+                if let Some(buf) = upstream {
+                    for (d, s) in inputs.bufs[j].iter_mut().zip(buf) {
+                        d[..n].copy_from_slice(&s[..n]);
+                    }
+                }
+            }
+            match src.midi.and_then(source).filter(|s| !s.midi.is_empty()) {
+                Some(up) => inputs.midi.copy_from(&up.midi[k]),
+                None => inputs.midi.clear(),
+            }
+            inputs.midi_connected = entry.midi_input.is_some();
+
+            // The context of block `k`: its beat, and the rewind only at the start.
+            let ctx = ProcessCtx {
+                beat: if pass.playing {
+                    pass.beat + pass.beats_per_sample * (k * BLOCK) as f64
+                } else {
+                    pass.beat
+                },
+                restart: pass.restart && k == 0,
+                ..pass
+            };
+            slot.proc.process(&ctx, inputs, &mut slot.outputs[k], n);
+            slot.blend_bypass(k, inputs.get(0), n, p.bypass_step);
+            slot.fade_in(k, n, p.resume_step);
+            if !slot.midi.is_empty() {
+                match slot.proc.midi_out() {
+                    Some(events) => slot.midi[k].copy_from(events),
+                    None => slot.midi[k].clear(),
+                }
+                if let Some(key) = slot.key.as_mut() {
+                    key.apply(&mut slot.midi[k]);
+                }
+            }
+        }
+    }
+    plan.ran[i].store(true, Ordering::Relaxed);
 }
 
 pub enum Command {
@@ -268,11 +543,10 @@ pub struct Engine {
     ctx: ProcessCtx,
     nodes: IdMap<Box<Slot>>,
     topo: Box<Topology>,
-    /// One block's inputs, for built-in nodes.
-    inputs: Box<Inputs>,
-    /// A whole pass's input 0 and MIDI, for nodes that take passes.
-    pass_audio: Box<[Buf]>,
-    pass_midi: Box<[MidiBuf]>,
+    /// The audio thread's input buffers (each worker has its own).
+    scratch: Scratch,
+    /// Running on one core or several.
+    threads: Threads,
     /// The sinks' sum over the pass.
     mix: Box<[Buf]>,
     /// The output level now, gliding to the shared one.
@@ -378,7 +652,7 @@ impl Engine {
     pub fn new(rx: Receiver<Command>, shared: Arc<EngineShared>, sample_rate: f32) -> Self {
         let (trash, trash_rx) = sync_channel(GARBAGE_CAP);
         let follow = Follow::new(&shared.sync);
-        Self {
+        let engine = Self {
             rx,
             trash,
             trash_rx: Some(trash_rx),
@@ -394,21 +668,72 @@ impl Engine {
             },
             nodes: IdMap::with_capacity_and_hasher(256, Default::default()),
             topo: Box::default(),
-            inputs: Box::new(Inputs {
-                bufs: [[[0.0; BLOCK]; 2]; MAX_INPUTS],
-                connected: [false; MAX_INPUTS],
-                midi: MidiBuf::default(),
-                midi_connected: false,
-            }),
-            pass_audio: vec![[[0.0; BLOCK]; 2]; PASS_BLOCKS].into_boxed_slice(),
-            pass_midi: vec![MidiBuf::default(); PASS_BLOCKS].into_boxed_slice(),
+            scratch: Scratch::new(),
+            threads: Threads {
+                pool: init_pool(),
+                allowed: true,
+                threshold: PARALLEL_LOAD,
+                load: 0.0,
+                on: false,
+                #[cfg(test)]
+                spread: 0,
+            },
             mix: vec![[[0.0; BLOCK]; 2]; PASS_BLOCKS].into_boxed_slice(),
             output: 1.0,
             limiter: Limiter::new(sample_rate),
             follow,
             cue: None,
             morph: None,
+        };
+        engine.publish_threads();
+        engine
+    }
+
+    /// Tells the UI how many threads the engine may render on.
+    fn publish_threads(&self) {
+        let t = &self.threads;
+        let n = match t.pool {
+            Some(pool) if t.allowed => pool.workers() + 1,
+            _ => 1,
+        };
+        self.shared.cpu.threads.store(n as u32, Ordering::Relaxed);
+    }
+
+    /// Lets passes run on several cores (`true`, the default when the
+    /// machine has them) or keeps them on the audio thread alone.
+    #[cfg(test)]
+    pub fn set_parallel(&mut self, on: bool) {
+        self.threads.allowed = on;
+        self.publish_threads();
+    }
+
+    /// Spreads every pass whose graph allows it over `workers` threads of
+    /// its own, however light (to compare with one core in the tests).
+    #[cfg(test)]
+    pub fn force_parallel(&mut self, workers: usize) {
+        self.threads.pool = Some(Box::leak(Box::new(Pool::new(workers, Scratch::new))));
+        self.threads.allowed = true;
+        self.threads.threshold = 0.0;
+        self.publish_threads();
+    }
+
+    /// Passes run on several cores so far.
+    #[cfg(test)]
+    pub fn parallel_passes(&self) -> usize {
+        self.threads.spread
+    }
+
+    /// Whether the next pass may run on several cores.
+    fn parallel(&self) -> bool {
+        #[cfg(test)]
+        if profile::active() {
+            return false;
         }
+        let t = &self.threads;
+        t.allowed
+            && t.pool.is_some()
+            && (t.on || t.threshold <= 0.0)
+            && self.topo.plan.schedule.width() > 1
     }
 
     /// Where what the engine lets go of is freed: the UI thread drains it.
@@ -539,147 +864,88 @@ impl Engine {
 
     /// Renders one pass of `frames` (up to [`PASS`]) into `mix`.
     fn process_pass(&mut self, frames: usize) {
+        let parallel = self.parallel();
         let Engine {
             ctx,
             nodes,
             topo,
-            inputs,
-            pass_audio,
-            pass_midi,
+            scratch,
             mix,
+            threads,
+            shared,
             ..
         } = self;
         let blocks = frames.div_ceil(BLOCK);
-        let len = |k: usize| (frames - k * BLOCK).min(BLOCK);
         for buf in mix[..blocks].iter_mut() {
             *buf = [[0.0; BLOCK]; 2];
         }
-        let bypass_step = 1.0 / (BYPASS_SECONDS * ctx.sample_rate);
-        let resume_step = 1.0 / (RESUME_SECONDS * ctx.sample_rate);
-        let unheard_limit = (UNHEARD_SECONDS * ctx.sample_rate) as usize;
-        let pass = *ctx;
-        // The context of block `k`: its beat, and the rewind only at the start.
-        let block_ctx = |k: usize| ProcessCtx {
-            beat: if pass.playing {
-                pass.beat + pass.beats_per_sample * (k * BLOCK) as f64
-            } else {
-                pass.beat
-            },
-            restart: pass.restart && k == 0,
-            ..pass
+        let p = PassParams {
+            ctx: *ctx,
+            frames,
+            blocks,
+            bypass_step: 1.0 / (BYPASS_SECONDS * ctx.sample_rate),
+            resume_step: 1.0 / (RESUME_SECONDS * ctx.sample_rate),
+            unheard_limit: (UNHEARD_SECONDS * ctx.sample_rate) as usize,
+            rests: rests_unheard(),
         };
+        let topo: &Topology = topo;
+        let plan = &topo.plan;
+        let mut present = 0u32;
+        for (slot, entry) in plan.slots.iter().zip(&topo.order) {
+            let ptr = nodes
+                .get_mut(&entry.id)
+                .map_or(std::ptr::null_mut(), |s| &mut **s as *mut Slot);
+            present += u32::from(!ptr.is_null());
+            slot.store(ptr, Ordering::Relaxed);
+        }
 
-        for entry in &topo.order {
-            let Some(slot) = nodes.get_mut(&entry.id) else {
+        let claim = threads.pool.filter(|_| parallel).and_then(Pool::claim);
+        let (work, cores) = match claim {
+            Some(claim) => {
+                #[cfg(test)]
+                {
+                    threads.spread += 1;
+                }
+                claim.run(&plan.schedule, scratch, &|i, s| run_node(topo, i, &p, s))
+            }
+            None => {
+                let started = Instant::now();
+                for i in 0..topo.order.len() {
+                    run_node(topo, i, &p, scratch);
+                }
+                (started.elapsed(), 1)
+            }
+        };
+        threads.observe(work, frames, ctx.sample_rate);
+
+        // The sinks, summed in order: the same sum on any number of cores.
+        let mut running = 0;
+        for (i, entry) in topo.order.iter().enumerate() {
+            let ran = plan.ran[i].load(Ordering::Relaxed);
+            running += u32::from(ran);
+            if !entry.sink || !ran {
+                continue;
+            }
+            let Some(slot) = nodes.get(&entry.id) else {
                 continue;
             };
-            if entry.heard {
-                if slot.unheard >= unheard_limit {
-                    slot.fade = 0.0;
-                }
-                slot.unheard = 0;
-            } else if slot.unheard >= unheard_limit && rests_unheard() {
-                // Resting: what reads its outputs isn't heard either, so
-                // it rests too (it stopped being heard no later than this).
-                continue;
-            } else {
-                slot.unheard += frames;
-            }
-            let wants_pass = slot.proc.wants_pass();
-            #[cfg(test)]
-            let _timing = profile::Timing::start(entry.id);
-            if wants_pass {
-                // Input 0 and the MIDI input for the whole pass, then one call.
-                let audio =
-                    entry.inputs[0].and_then(|(sid, port)| nodes.get(&sid).map(|s| (s, port)));
-                if let Some((src, port)) = audio {
-                    for (k, buf) in pass_audio[..blocks].iter_mut().enumerate() {
-                        *buf = src.outputs[k][port];
-                    }
-                }
-                let midi = entry
-                    .midi_input
-                    .and_then(|sid| nodes.get(&sid))
-                    .filter(|s| !s.midi.is_empty());
-                for (k, buf) in pass_midi[..blocks].iter_mut().enumerate() {
-                    match midi {
-                        Some(src) => buf.copy_from(&src.midi[k]),
-                        None => buf.clear(),
-                    }
-                }
-                let connected = audio.is_some();
-                let Some(slot) = nodes.get_mut(&entry.id) else {
-                    continue;
-                };
-                let pass_inputs = PassInputs {
-                    audio: connected.then(|| &pass_audio[..blocks]),
-                    midi: &pass_midi[..blocks],
-                    midi_connected: entry.midi_input.is_some(),
-                };
-                slot.proc
-                    .process_pass(&pass, &pass_inputs, &mut slot.outputs[..blocks], frames);
-                for k in 0..blocks {
-                    slot.blend_bypass(k, connected.then(|| &pass_audio[k]), len(k), bypass_step);
-                    slot.fade_in(k, len(k), resume_step);
-                }
-            } else {
-                for k in 0..blocks {
-                    let n = len(k);
-                    // Copy connected inputs; unconnected ones are only
-                    // flagged, since processors read inputs through `connected`.
-                    for (i, src) in entry.inputs.iter().enumerate() {
-                        let upstream = src.and_then(|(sid, port)| {
-                            nodes.get(&sid).and_then(|s| s.outputs[k].get(port))
-                        });
-                        inputs.connected[i] = upstream.is_some();
-                        if let Some(buf) = upstream {
-                            for (d, s) in inputs.bufs[i].iter_mut().zip(buf) {
-                                d[..n].copy_from_slice(&s[..n]);
-                            }
-                        }
-                    }
-                    match entry
-                        .midi_input
-                        .and_then(|sid| nodes.get(&sid))
-                        .filter(|s| !s.midi.is_empty())
-                    {
-                        Some(src) => inputs.midi.copy_from(&src.midi[k]),
-                        None => inputs.midi.clear(),
-                    }
-                    inputs.midi_connected = entry.midi_input.is_some();
-
-                    let Some(slot) = nodes.get_mut(&entry.id) else {
-                        break;
-                    };
-                    slot.proc
-                        .process(&block_ctx(k), inputs, &mut slot.outputs[k], n);
-                    slot.blend_bypass(k, inputs.get(0), n, bypass_step);
-                    slot.fade_in(k, n, resume_step);
-                    if !slot.midi.is_empty() {
-                        match slot.proc.midi_out() {
-                            Some(events) => slot.midi[k].copy_from(events),
-                            None => slot.midi[k].clear(),
-                        }
-                        if let Some(key) = slot.key.as_mut() {
-                            key.apply(&mut slot.midi[k]);
-                        }
-                    }
-                }
-            }
-
-            if entry.sink
-                && let Some(slot) = nodes.get(&entry.id)
-            {
-                for (k, m) in mix[..blocks].iter_mut().enumerate() {
-                    let n = len(k);
-                    for (ch, out) in m.iter_mut().zip(&slot.outputs[k][0]) {
-                        for (a, b) in ch[..n].iter_mut().zip(&out[..n]) {
-                            *a += *b;
-                        }
+            for (k, m) in mix[..blocks].iter_mut().enumerate() {
+                let n = (frames - k * BLOCK).min(BLOCK);
+                for (ch, out) in m.iter_mut().zip(&slot.outputs[k][0]) {
+                    for (a, b) in ch[..n].iter_mut().zip(&out[..n]) {
+                        *a += *b;
                     }
                 }
             }
         }
+        let cpu = &shared.cpu;
+        cpu.cores.fetch_max(cores as u32, Ordering::Relaxed);
+        cpu.work.set(threads.load);
+        cpu.spreading
+            .store(threads.on && parallel, Ordering::Relaxed);
+        cpu.running.store(running, Ordering::Relaxed);
+        cpu.resting
+            .store(present.saturating_sub(running), Ordering::Relaxed);
         if ctx.playing {
             ctx.beat += ctx.beats_per_sample * frames as f64;
         }
@@ -737,6 +1003,12 @@ impl Engine {
         let _ftz = FlushDenormals::new();
         clock::begin();
         let started = Instant::now();
+        if self.parallel()
+            && let Some(pool) = self.threads.pool
+        {
+            // The workers wake while this callback gets going.
+            pool.wake();
+        }
         self.drain_commands();
         let rewinds = self.shared.rewinds.load(Ordering::Relaxed);
         if rewinds != self.rewinds {
@@ -818,7 +1090,25 @@ impl Engine {
                 self.shared.overloads.fetch_add(1, Ordering::Relaxed);
             }
             self.shared.frames.store(frames as u32, Ordering::Relaxed);
+            self.shared.cpu.callbacks.fetch_add(1, Ordering::Relaxed);
             clock::end(std::time::Duration::from_secs_f32(available));
+        }
+    }
+}
+
+impl Threads {
+    /// Counts a pass's `work` (time in nodes, all cores) and decides
+    /// whether the next ones are worth spreading.
+    fn observe(&mut self, work: Duration, frames: usize, sample_rate: f32) {
+        if frames == 0 {
+            return;
+        }
+        let share = work.as_secs_f32() * sample_rate / frames as f32;
+        self.load += (share - self.load) * 0.1;
+        if self.load > self.threshold {
+            self.on = true;
+        } else if self.load < self.threshold * 0.5 {
+            self.on = false;
         }
     }
 }
@@ -853,6 +1143,11 @@ pub mod profile {
 
     pub fn enable() {
         TIMES.with(|t| *t.borrow_mut() = Some(HashMap::new()));
+    }
+
+    /// Counting on this thread (the engine then stays on it, to count all).
+    pub fn active() -> bool {
+        TIMES.with(|t| t.borrow().is_some())
     }
 
     /// The seconds spent in each node since `enable`, and stops counting.
@@ -946,7 +1241,7 @@ pub use clock::{audio_idle, wait_audio_idle};
 /// Flushes denormal floats to zero while alive. Decaying tails (reverb,
 /// resonators, filters) otherwise end in denormals, which are many times
 /// slower to compute on x86 and cause CPU spikes as sounds fade out.
-struct FlushDenormals {
+pub(crate) struct FlushDenormals {
     #[cfg(target_arch = "x86_64")]
     saved: u32,
     #[cfg(target_arch = "aarch64")]
@@ -956,7 +1251,7 @@ struct FlushDenormals {
 impl FlushDenormals {
     #[cfg(target_arch = "x86_64")]
     #[allow(deprecated)]
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
         // SAFETY: only the flush-to-zero (bit 15) and denormals-are-zero
         // (bit 6) modes change, and the previous state is restored on drop.
@@ -966,7 +1261,7 @@ impl FlushDenormals {
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let saved: u64;
         // SAFETY: sets only the FZ bit (24) of FPCR, restored on drop.
         unsafe {
@@ -977,7 +1272,7 @@ impl FlushDenormals {
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {}
     }
 }

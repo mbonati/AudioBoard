@@ -122,6 +122,52 @@ fn big_patch(g: &mut Graph, a: &AudioHandle, chains: usize) {
     }
 }
 
+/// Many independent branches: every module (but Vesper, which loads its
+/// sounds on a thread of its own) fed by a saw and played by a sequencer,
+/// modules with only a MIDI out through a MIDI Note, `chains` voices of
+/// [`big_patch`], and a voice nobody hears (it rests), all into mixers.
+pub(crate) fn wide_patch(g: &mut Graph, a: &AudioHandle, chains: usize) {
+    use crate::graph::MIDI_PORT;
+    big_patch(g, a, chains);
+    let saw = g.add_osc(pos2(0.0, -400.0), a);
+    let seq = g.add_module(ModuleKind::Sequencer, pos2(300.0, -400.0), a);
+    let mut mixer = 0;
+    let mut channel = 0;
+    let mut to_mixer = |g: &mut Graph, from: PortRef| {
+        if channel % 4 == 0 {
+            mixer = g.add_mixer(pos2(2000.0, channel as f32 * 80.0), a);
+        }
+        g.connect(from, port(mixer, channel % 4), a);
+        channel += 1;
+    };
+    for (i, kind) in ModuleKind::ALL.into_iter().enumerate() {
+        if kind == ModuleKind::Vesper {
+            continue;
+        }
+        let m = g.add_module(kind, pos2(600.0, -800.0 - i as f32 * 300.0), a);
+        let node = g.node(m).unwrap();
+        let (ins, outs) = (node.input_ports(), node.output_ports());
+        for p in ins {
+            let from = if p == MIDI_PORT {
+                port(seq, MIDI_PORT)
+            } else {
+                port(saw, 0)
+            };
+            g.connect(from, port(m, p), a);
+        }
+        if outs.contains(&0) {
+            to_mixer(g, port(m, 0));
+        } else if outs.contains(&MIDI_PORT) {
+            let note = g.add_module(ModuleKind::MidiNote, pos2(900.0, -800.0 - i as f32 * 300.0), a);
+            g.connect(port(m, MIDI_PORT), port(note, MIDI_PORT), a);
+            to_mixer(g, port(note, 0));
+        }
+    }
+    let lost = g.add_osc(pos2(0.0, -600.0), a);
+    let verb = g.add_module(ModuleKind::Reverb, pos2(300.0, -600.0), a);
+    g.connect(port(lost, 0), port(verb, 0), a);
+}
+
 #[test]
 #[ignore]
 fn perf_audio_patches() {
@@ -133,6 +179,121 @@ fn perf_audio_patches() {
         big_patch(&mut g, &a, chains);
         report(&format!("{} nodes", g.nodes.len()), load(&mut e, 2.0));
     }
+}
+
+/// Like [`load`], in device buffers of `frames`.
+fn load_in(e: &mut Engine, seconds: f32, frames: usize) -> f64 {
+    let total = (SR as f32 * seconds / 5.0) as usize;
+    let mut buf = vec![0.0f32; frames * 2];
+    for _ in 0..(20_000 / frames).max(40) {
+        e.render(&mut buf, 2);
+    }
+    (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            for _ in 0..total / frames {
+                e.render(&mut buf, 2);
+            }
+            start.elapsed().as_secs_f64() / (seconds as f64 / 5.0)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Large patches on one core and spread over the performance cores (as the
+/// app decides, past `PARALLEL_LOAD`), in small and usual device buffers.
+#[test]
+#[ignore]
+fn perf_multicore() {
+    type Build = fn(&mut Graph, &AudioHandle);
+    let patches: [(&str, Build); 4] = [
+        ("Demo patch", |g, a| crate::ui::app::demo_patch(g, a)),
+        ("16 voices", |g, a| big_patch(g, a, 16)),
+        ("32 voices", |g, a| big_patch(g, a, 32)),
+        ("Every module + 16 voices", |g, a| wide_patch(g, a, 16)),
+    ];
+    eprintln!(
+        "{} threads ({} workers)",
+        crate::audio::parallel::default_threads(),
+        crate::audio::parallel::default_threads() - 1
+    );
+    for (name, build) in patches {
+        for frames in [128, 512] {
+            let mut shares = [0.0; 2];
+            for (parallel, share) in [false, true].into_iter().zip(&mut shares) {
+                let (mut g, a, mut e) = setup();
+                build(&mut g, &a);
+                e.set_parallel(parallel);
+                *share = load_in(&mut e, 2.0, frames);
+            }
+            let nodes = {
+                let (mut g, a, _e) = setup();
+                build(&mut g, &a);
+                g.nodes.len()
+            };
+            eprintln!(
+                "{name:<26} {nodes:>4} nodes, {frames:>4} frames: one core {:>6.2}%  several {:>6.2}%  ×{:.2}",
+                shares[0] * 100.0,
+                shares[1] * 100.0,
+                shares[0] / shares[1]
+            );
+        }
+    }
+}
+
+/// A VST3 plugin played from a different thread each block (as the worker
+/// threads may) sounds exactly as one played from a single thread: plugins
+/// don't mind which thread calls `process`, only that one call runs at a
+/// time (the engine runs each node once per pass, on one thread).
+#[test]
+#[ignore]
+fn perf_plugin_threads() {
+    let name = std::env::var("PERF_PLUGIN").unwrap_or_else(|_| "Dexed".into());
+    let path = std::path::Path::new("/Library/Audio/Plug-Ins/VST3").join(format!("{name}.vst3"));
+    if !path.exists() {
+        eprintln!("{} not installed", path.display());
+        return;
+    }
+    let play = |hop: bool| {
+        let mut host = vst3_host::Vst3Host::builder()
+            .sample_rate(48_000.0)
+            .block_size(512)
+            .with_process_isolation(false)
+            .build()
+            .unwrap();
+        let mut l = crate::audio::plugin::load(&mut host, &path).unwrap();
+        let mut b = vst3_host::AudioBuffers::new(l.meta.inputs, l.meta.outputs, 512, 48_000.0);
+        let chan = vst3_host::MidiChannel::from_index(0).unwrap();
+        let mut out = Vec::new();
+        for k in 0..400 {
+            if k % 50 == 0 {
+                for note in [48u8, 55, 64] {
+                    let _ = l.plugin.send_midi_event(vst3_host::MidiEvent::NoteOn {
+                        channel: chan,
+                        note,
+                        velocity: 100,
+                    });
+                }
+            }
+            if hop {
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        let _ = l.plugin.process_audio(&mut b);
+                    });
+                });
+            } else {
+                let _ = l.plugin.process_audio(&mut b);
+            }
+            out.extend(b.outputs.iter().flat_map(|ch| ch.iter().copied()));
+        }
+        out
+    };
+    let one = play(false);
+    let hopping = play(true);
+    let peak = one.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let same = one.iter().zip(&hopping).all(|(a, b)| a.to_bits() == b.to_bits());
+    eprintln!("{name}: peak {peak:.3}, same samples from a new thread each block: {same}");
+    assert!(peak > 1e-3, "it plays");
+    assert!(same);
 }
 
 #[test]
