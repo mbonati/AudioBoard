@@ -17,7 +17,7 @@ use crate::audio::modules::{
     ModuleDef, ModuleKind, ModuleParams, aether, arpeggiator, audio_in, automa, colloid, delay,
     drone, equalizer, filter, fjord, frakture, granular, iris, larsen, looper, magma, midi_cc,
     midi_in, midi_note, midicer, nullpunkt, orrery, pingpong, pops, prism, random, resonator,
-    quartz, reverb, sequencer, sibyl, splitter, steps, stormo, tape, vesper,
+    quartz, reverb, sequencer, sibyl, splitter, steps, stems, stormo, tape, vesper,
 };
 use crate::audio::params::{
     DIVISIONS, NOTE_NAMES, NOTE_VALUES, format_hz, format_seconds, note_label, sync_division,
@@ -39,6 +39,7 @@ pub fn size_of(p: &ModuleParams) -> Vec2 {
         ModuleKind::Splitter => super::splitter::size(p),
         ModuleKind::Tape => super::tape::size(p),
         ModuleKind::Iris => super::iris::size(p),
+        ModuleKind::Stems => super::stems::size(p),
         kind => size(kind.def()),
     }
 }
@@ -103,6 +104,9 @@ pub fn size(def: &ModuleDef) -> Vec2 {
     }
     if std::ptr::eq(def, &iris::DEF) {
         return Vec2::from(iris::DEFAULT_SIZE);
+    }
+    if std::ptr::eq(def, &stems::DEF) {
+        return super::stems::default_size();
     }
     audioboard_ui::panel::size(def)
 }
@@ -275,6 +279,10 @@ pub fn draw(
             m,
             (patched(0), outputs.first().copied().unwrap_or(false)),
         );
+        return MapButton::default();
+    }
+    if kind == ModuleKind::Stems {
+        super::stems::draw(v, id, accent, m, outputs.first().copied().unwrap_or(false));
         return MapButton::default();
     }
     if kind == ModuleKind::Tape {
@@ -465,7 +473,8 @@ pub fn draw(
         | ModuleKind::Iris
         | ModuleKind::Sibyl
         | ModuleKind::Quartz
-        | ModuleKind::Stormo => {}
+        | ModuleKind::Stormo
+        | ModuleKind::Stems => {}
         ModuleKind::Resonator => resonator_display(&screen, p),
         ModuleKind::Filter => filter_display(&screen, p),
         ModuleKind::Delay => delay_display(&screen, p, echo_seconds(p, v.tempo)),
@@ -787,6 +796,7 @@ fn readout(kind: ModuleKind, p: &ModuleParams, tempo: f32) -> (String, String) {
         ModuleKind::Sibyl => super::sibyl::readout(p),
         ModuleKind::Quartz => super::quartz::readout(p),
         ModuleKind::Stormo => super::stormo::readout(p),
+        ModuleKind::Stems => super::stems::readout(p),
         ModuleKind::Automa => super::automa::readout(p),
         ModuleKind::Colloid => super::colloid::readout(p),
         ModuleKind::Orrery => super::orrery::readout(p),

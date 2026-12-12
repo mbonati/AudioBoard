@@ -122,6 +122,52 @@ fn big_patch(g: &mut Graph, a: &AudioHandle, chains: usize) {
     }
 }
 
+/// Many independent branches: every module (but Vesper, which loads its
+/// sounds on a thread of its own) fed by a saw and played by a sequencer,
+/// modules with only a MIDI out through a MIDI Note, `chains` voices of
+/// [`big_patch`], and a voice nobody hears (it rests), all into mixers.
+pub(crate) fn wide_patch(g: &mut Graph, a: &AudioHandle, chains: usize) {
+    use crate::graph::MIDI_PORT;
+    big_patch(g, a, chains);
+    let saw = g.add_osc(pos2(0.0, -400.0), a);
+    let seq = g.add_module(ModuleKind::Sequencer, pos2(300.0, -400.0), a);
+    let mut mixer = 0;
+    let mut channel = 0;
+    let mut to_mixer = |g: &mut Graph, from: PortRef| {
+        if channel % 4 == 0 {
+            mixer = g.add_mixer(pos2(2000.0, channel as f32 * 80.0), a);
+        }
+        g.connect(from, port(mixer, channel % 4), a);
+        channel += 1;
+    };
+    for (i, kind) in ModuleKind::ALL.into_iter().enumerate() {
+        if kind == ModuleKind::Vesper {
+            continue;
+        }
+        let m = g.add_module(kind, pos2(600.0, -800.0 - i as f32 * 300.0), a);
+        let node = g.node(m).unwrap();
+        let (ins, outs) = (node.input_ports(), node.output_ports());
+        for p in ins {
+            let from = if p == MIDI_PORT {
+                port(seq, MIDI_PORT)
+            } else {
+                port(saw, 0)
+            };
+            g.connect(from, port(m, p), a);
+        }
+        if outs.contains(&0) {
+            to_mixer(g, port(m, 0));
+        } else if outs.contains(&MIDI_PORT) {
+            let note = g.add_module(ModuleKind::MidiNote, pos2(900.0, -800.0 - i as f32 * 300.0), a);
+            g.connect(port(m, MIDI_PORT), port(note, MIDI_PORT), a);
+            to_mixer(g, port(note, 0));
+        }
+    }
+    let lost = g.add_osc(pos2(0.0, -600.0), a);
+    let verb = g.add_module(ModuleKind::Reverb, pos2(300.0, -600.0), a);
+    g.connect(port(lost, 0), port(verb, 0), a);
+}
+
 #[test]
 #[ignore]
 fn perf_audio_patches() {
@@ -133,6 +179,121 @@ fn perf_audio_patches() {
         big_patch(&mut g, &a, chains);
         report(&format!("{} nodes", g.nodes.len()), load(&mut e, 2.0));
     }
+}
+
+/// Like [`load`], in device buffers of `frames`.
+fn load_in(e: &mut Engine, seconds: f32, frames: usize) -> f64 {
+    let total = (SR as f32 * seconds / 5.0) as usize;
+    let mut buf = vec![0.0f32; frames * 2];
+    for _ in 0..(20_000 / frames).max(40) {
+        e.render(&mut buf, 2);
+    }
+    (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            for _ in 0..total / frames {
+                e.render(&mut buf, 2);
+            }
+            start.elapsed().as_secs_f64() / (seconds as f64 / 5.0)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Large patches on one core and spread over the performance cores (as the
+/// app decides, past `PARALLEL_LOAD`), in small and usual device buffers.
+#[test]
+#[ignore]
+fn perf_multicore() {
+    type Build = fn(&mut Graph, &AudioHandle);
+    let patches: [(&str, Build); 4] = [
+        ("Demo patch", |g, a| crate::ui::app::demo_patch(g, a)),
+        ("16 voices", |g, a| big_patch(g, a, 16)),
+        ("32 voices", |g, a| big_patch(g, a, 32)),
+        ("Every module + 16 voices", |g, a| wide_patch(g, a, 16)),
+    ];
+    eprintln!(
+        "{} threads ({} workers)",
+        crate::audio::parallel::default_threads(),
+        crate::audio::parallel::default_threads() - 1
+    );
+    for (name, build) in patches {
+        for frames in [128, 512] {
+            let mut shares = [0.0; 2];
+            for (parallel, share) in [false, true].into_iter().zip(&mut shares) {
+                let (mut g, a, mut e) = setup();
+                build(&mut g, &a);
+                e.set_parallel(parallel);
+                *share = load_in(&mut e, 2.0, frames);
+            }
+            let nodes = {
+                let (mut g, a, _e) = setup();
+                build(&mut g, &a);
+                g.nodes.len()
+            };
+            eprintln!(
+                "{name:<26} {nodes:>4} nodes, {frames:>4} frames: one core {:>6.2}%  several {:>6.2}%  ×{:.2}",
+                shares[0] * 100.0,
+                shares[1] * 100.0,
+                shares[0] / shares[1]
+            );
+        }
+    }
+}
+
+/// A VST3 plugin played from a different thread each block (as the worker
+/// threads may) sounds exactly as one played from a single thread: plugins
+/// don't mind which thread calls `process`, only that one call runs at a
+/// time (the engine runs each node once per pass, on one thread).
+#[test]
+#[ignore]
+fn perf_plugin_threads() {
+    let name = std::env::var("PERF_PLUGIN").unwrap_or_else(|_| "Dexed".into());
+    let path = std::path::Path::new("/Library/Audio/Plug-Ins/VST3").join(format!("{name}.vst3"));
+    if !path.exists() {
+        eprintln!("{} not installed", path.display());
+        return;
+    }
+    let play = |hop: bool| {
+        let mut host = vst3_host::Vst3Host::builder()
+            .sample_rate(48_000.0)
+            .block_size(512)
+            .with_process_isolation(false)
+            .build()
+            .unwrap();
+        let mut l = crate::audio::plugin::load(&mut host, &path).unwrap();
+        let mut b = vst3_host::AudioBuffers::new(l.meta.inputs, l.meta.outputs, 512, 48_000.0);
+        let chan = vst3_host::MidiChannel::from_index(0).unwrap();
+        let mut out = Vec::new();
+        for k in 0..400 {
+            if k % 50 == 0 {
+                for note in [48u8, 55, 64] {
+                    let _ = l.plugin.send_midi_event(vst3_host::MidiEvent::NoteOn {
+                        channel: chan,
+                        note,
+                        velocity: 100,
+                    });
+                }
+            }
+            if hop {
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        let _ = l.plugin.process_audio(&mut b);
+                    });
+                });
+            } else {
+                let _ = l.plugin.process_audio(&mut b);
+            }
+            out.extend(b.outputs.iter().flat_map(|ch| ch.iter().copied()));
+        }
+        out
+    };
+    let one = play(false);
+    let hopping = play(true);
+    let peak = one.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let same = one.iter().zip(&hopping).all(|(a, b)| a.to_bits() == b.to_bits());
+    eprintln!("{name}: peak {peak:.3}, same samples from a new thread each block: {same}");
+    assert!(peak > 1e-3, "it plays");
+    assert!(same);
 }
 
 #[test]
@@ -966,4 +1127,190 @@ fn perf_sibyl() {
         &|p| sb::load_program(p, 8),
         16,
     );
+}
+
+/// Stems with many long tracks: loading (decode, waveform, tempo), the audio
+/// thread (8 stereo tracks, resampled or not, cycling a short region so it
+/// crossfades all the time), how soon PLAY is heard, and the panel's frames.
+/// `STEMS_FILE` adds the time to read a file of yours.
+#[test]
+#[ignore]
+fn perf_stems() {
+    use crate::audio::modules::stems::{self as st, Clip, Lane, data};
+
+    let minutes = std::env::var("STEMS_MINUTES")
+        .ok()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(5.0f64);
+    let make = |rate: f32, seed: u32| -> Clip {
+        let n = (minutes * 60.0 * rate as f64) as usize;
+        let mut s = seed;
+        let mut l = Vec::with_capacity(n);
+        let mut r = Vec::with_capacity(n);
+        for i in 0..n {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = ((s >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.3;
+            let beat = ((i as f32 / rate) % 0.5 < 0.02) as u32 as f32 * 0.4;
+            l.push(x + beat);
+            r.push(-x + beat);
+        }
+        Clip::new(rate, l, r)
+    };
+
+    // Loading: waveform and tempo, on one track.
+    let clip = make(44_100.0, 1);
+    let (l, r) = (clip.left.clone(), clip.right.clone());
+    let t = Instant::now();
+    let clip = Clip::new(44_100.0, l.clone(), r.clone());
+    let all = t.elapsed();
+    let t = Instant::now();
+    let beat = st::tempo::detect(44_100.0, &l, &r);
+    eprintln!(
+        "load: {minutes} min stereo 44.1 kHz, waveform + tempo: {all:?} (of which tempo {:?}: {:?})",
+        t.elapsed(),
+        beat.map(|b| b.bpm)
+    );
+    let mb = clip.frames() as f64 * 2.0 * 4.0 / 1e6;
+    eprintln!("memory: {mb:.0} MB a track, {:.0} MB for 8", mb * 8.0);
+    if let Ok(path) = std::env::var("STEMS_FILE") {
+        let t = Instant::now();
+        let lane = Lane::open(&path);
+        let c = lane.clip.as_ref();
+        eprintln!(
+            "load {}: {:?} · {:?} s · {:?} BPM · {:?}",
+            lane.name,
+            t.elapsed(),
+            c.map(|c| c.seconds() as f32),
+            c.and_then(|c| c.beat).map(|b| (b.bpm, b.confidence)),
+            lane.error
+        );
+    }
+
+    for (rate, cycle) in [(48_000.0, false), (44_100.0, false), (44_100.0, true)] {
+        let clips: Vec<Arc<Clip>> = (0..8u32)
+            .map(|k| {
+                Arc::new(if k == 0 && rate == 44_100.0 {
+                    make(rate, 1)
+                } else {
+                    make(rate, k + 1)
+                })
+            })
+            .collect();
+        for tracks in [1usize, 4, 8] {
+            let (mut g, a, mut e) = setup();
+            let m = g.add_module(ModuleKind::Stems, pos2(0.0, 0.0), &a);
+            let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+            g.connect(port(m, 0), port(mix, 0), &a);
+            let Some(NodeKind::Module(node)) = g.node(m).map(|n| &n.kind) else {
+                unreachable!()
+            };
+            let p = node.params.clone();
+            let lanes: Vec<Lane> = clips[..tracks]
+                .iter()
+                .map(|c| Lane {
+                    clip: Some(c.clone()),
+                    loading: false,
+                    ..Lane::pending("t")
+                })
+                .collect();
+            p.lanes.set(Some(Arc::new(lanes)));
+            if cycle {
+                // Half a beat at 120: a crossfade every 0.25 s.
+                p.data[data::START].set(30.0);
+                p.data[data::END].set(30.25);
+                p.data[data::LOOP].set(1.0);
+            }
+            st::request(&p, st::ask::SEEK, 30.0);
+            st::request(&p, st::ask::PLAY, 0.0);
+            let share = load(&mut e, 4.0);
+            report(
+                &format!(
+                    "Stems {tracks} tracks @ {:.1} kHz{}",
+                    rate / 1000.0,
+                    if cycle { ", cycling 0.25 s" } else { "" }
+                ),
+                share,
+            );
+        }
+    }
+
+    // How soon PLAY is heard: frames rendered from the request until sound.
+    {
+        let (mut g, a, mut e) = setup();
+        let m = g.add_module(ModuleKind::Stems, pos2(0.0, 0.0), &a);
+        let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+        g.connect(port(m, 0), port(mix, 0), &a);
+        let Some(NodeKind::Module(node)) = g.node(m).map(|n| &n.kind) else {
+            unreachable!()
+        };
+        let p = node.params.clone();
+        let c = Arc::new(make(48_000.0, 3));
+        p.lanes.set(Some(Arc::new(vec![Lane {
+            clip: Some(c),
+            loading: false,
+            ..Lane::pending("t")
+        }])));
+        p.data[data::SYNC].set(0.0);
+        let mut buf = vec![0.0f32; 64 * 2];
+        for _ in 0..20 {
+            e.render(&mut buf, 2);
+        }
+        st::request(&p, st::ask::SEEK, 30.0);
+        st::request(&p, st::ask::PLAY, 0.0);
+        let mut frames = 0;
+        let mut heard = None;
+        let mut full = None;
+        while frames < SR as usize {
+            e.render(&mut buf, 2);
+            for (k, s) in buf.chunks(2).enumerate() {
+                let v = s[0].abs().max(s[1].abs());
+                if heard.is_none() && v > 1e-4 {
+                    heard = Some(frames + k);
+                }
+            }
+            frames += 64;
+            if heard.is_some()
+                && full.is_none()
+                && p.viz[st::viz::STATE].get() as usize == st::state::PLAYING
+            {
+                full = Some(frames);
+            }
+            if heard.is_some() && frames > 4096 {
+                break;
+            }
+        }
+        eprintln!(
+            "PLAY heard after {:?} frames rendered (64-frame buffers; the fade-in takes 4 ms)",
+            heard
+        );
+    }
+
+    // The panel: 8 long tracks, the whole timeline, then zoomed in.
+    for zoom in [0.0f32, 20.0] {
+        let (mut g, a, _e) = setup();
+        let m = g.add_module(ModuleKind::Stems, pos2(0.0, 0.0), &a);
+        let Some(NodeKind::Module(node)) = g.node(m).map(|n| &n.kind) else {
+            unreachable!()
+        };
+        let p = node.params.clone();
+        let clips: Vec<Lane> = (0..8u32)
+            .map(|k| Lane {
+                clip: Some(Arc::new(make(44_100.0, k + 1))),
+                loading: false,
+                ..Lane::pending(&format!("track {k}"))
+            })
+            .collect();
+        p.lanes.set(Some(Arc::new(clips)));
+        p.data[data::ZOOM].set(zoom);
+        p.data[data::SCROLL].set(60.0);
+        let (run, tess, vertices) = ui_frames(&mut g, &a, false);
+        eprintln!(
+            "UI Stems, 8 × {minutes} min, {}: build {run:>9.2?}  tessellate {tess:>9.2?}  {vertices:>6} vertices",
+            if zoom == 0.0 {
+                "whole timeline"
+            } else {
+                "20 s shown"
+            }
+        );
+    }
 }

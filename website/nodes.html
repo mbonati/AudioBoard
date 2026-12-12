@@ -37,7 +37,7 @@
 <main id="main">
 <section class="page-hero">
   <div class="wrap">
-    <span class="label">Catalogue · 38 built-in nodes + plugins</span>
+    <span class="label">Catalogue · 39 built-in nodes + plugins</span>
     <h1>Every node, <span class="outline" style="--accent: var(--teal)">on the board.</span></h1>
     <p class="lead">Sources make sound, textures and effects shape it, MIDI nodes play and move it, mixers bring it home, and Iris turns it into pictures. Every cable is stereo; mono sources write the same signal to both sides. Click a node for its full description; every picture is its real panel, rendered from the app while the board plays.</p>
   </div>
@@ -45,8 +45,8 @@
 
 <div class="filters">
   <div class="wrap">
-    <button class="chip" data-filter="all" aria-pressed="true" style="--c: var(--text)"><i></i>All <small>37</small></button>
-    <button class="chip" data-filter="sources" aria-pressed="false" style="--c: var(--blue)"><i></i>Sources <small>11</small></button>
+    <button class="chip" data-filter="all" aria-pressed="true" style="--c: var(--text)"><i></i>All <small>41</small></button>
+    <button class="chip" data-filter="sources" aria-pressed="false" style="--c: var(--blue)"><i></i>Sources <small>15</small></button>
     <button class="chip" data-filter="texture" aria-pressed="false" style="--c: var(--teal)"><i></i>Texture <small>3</small></button>
     <button class="chip" data-filter="effects" aria-pressed="false" style="--c: var(--orange)"><i></i>Effects <small>8</small></button>
     <button class="chip" data-filter="midi" aria-pressed="false" style="--c: var(--violet)"><i></i>MIDI <small>2</small></button>
@@ -68,7 +68,7 @@
   <header>
     <span class="label">01 · Sources</span>
     <h2>Sources</h2>
-    <p>Oscillators and drones, generative instruments, synthesizers (analog, FM and a swarm), drum machines, a feedback loop and the audio interface's own inputs. Like every source, they play while the transport runs (or while keys are held) and rest, costing nothing, once quiet.</p>
+    <p>Oscillators and drones, generative instruments, synthesizers (analog, FM and a swarm), drum machines, a feedback loop, a multitrack player and the audio interface's own inputs. Like every source, they play while the transport runs (or while keys are held) and rest, costing nothing, once quiet.</p>
   </header>
   <div class="cards">
 
@@ -272,6 +272,27 @@
           <li><b>DICE</b> throws new slice settings, new rhythms or both, as far as CHANCE says, following what each slice sounds like; BACK takes a throw back.</li>
           <li><b>MIDI.</b> A note per slice, set on the keyboard or with LEARN; note-offs end GATE and LOOP slices. CHROMA plays the selected slice in pitch. The steps go out as notes.</li>
           <li><b>Grains.</b> The playhead moves in real time, so the pitch no longer changes the length; FREEZE holds it still, SYNC locks the grains to the beat.</li>
+        </ul>
+      </div>
+    </article>
+
+    <article class="card" id="node-stems" tabindex="0" role="button" data-group="sources" data-group-label="Sources" data-name="Stems" data-shots="assets/shots/stems.png" data-keys="multitrack stems tracks player arrange daw logic wav aiff mp3 cycle loop region bpm tempo detection scenes song slices" style="--accent: var(--blue)">
+      <div class="thumb"><img src="assets/shots/stems.png" width="2096" height="1142" loading="lazy" alt="Stems panel: five coloured tracks on one timeline, the scene slices Intro, Verse and Chorus under the ruler, Verse playing and cycling"></div>
+      <div class="meta"><div class="row"><h3>Stems</h3><span class="label">Multitrack</span></div>
+        <p>A small arrange window: up to eight audio tracks (WAV, AIFF or MP3, mono or stereo) on one timeline, each in its own colour, with a cycle region, tempo detection and slices that follow the song's scenes.</p></div>
+      <div class="more">
+        <p>For playing stems, a backing track or a rough mix against the board: each track shows its waveform and drags along the timeline, on the beat with SNAP. Files are read in the background and stay where they are: the project keeps their paths.</p>
+        <table><tr><th>Part</th><th>What it does</th></tr>
+          <tr><td>TRACK</td><td>colour · M and S (Alt-click: all, or solo alone) · fader · pan · meter</td></tr>
+          <tr><td>TRANSPORT</td><td>home · PLAY / PAUSE · STOP · CYCLE · position in bars and time</td></tr>
+          <tr><td>SYNC</td><td>Start and Stop with the board, joining at its song position</td></tr>
+          <tr><td>TEMPO</td><td>each file's tempo and first beat · → TEMPO · ALIGN on bar 1</td></tr>
+          <tr><td>SLICES</td><td>a part of the timeline per song scene · FREE</td></tr></table>
+        <ul>
+          <li><b>Cycle.</b> Draw the region on the ruler's upper half; loops and every jump of the playhead are crossfaded, so nothing clicks.</li>
+          <li><b>Scene slices.</b> Drag on the strip under the ruler to cut a slice; right-click it to give it a scene. When the song recalls a scene, by a step or by its pad, the scene's slice plays from its start on that beat and cycles while the scene lasts; a scene without a slice is silent. Click a slice to recall its scene.</li>
+          <li><b>Light.</b> Eight five-minute stereo tracks take about 3% of one core; tracks are kept as 32-bit floats in memory (about 100 MB per five stereo minutes).</li>
+          <li>Not time-stretched: stems recorded at the board's tempo stay on its bars.</li>
         </ul>
       </div>
     </article>

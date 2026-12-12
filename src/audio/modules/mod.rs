@@ -38,6 +38,7 @@ pub mod sequencer;
 pub mod sibyl;
 pub mod splitter;
 pub mod steps;
+pub mod stems;
 pub mod stormo;
 pub mod tape;
 pub mod vesper;
@@ -93,12 +94,13 @@ pub enum ModuleKind {
     Sibyl,
     Quartz,
     Stormo,
+    Stems,
     /// A node from a node plugin (see `audio::node_plugin`).
     Ext(super::node_plugin::ExtId),
 }
 
 impl ModuleKind {
-    pub const ALL: [ModuleKind; 35] = [
+    pub const ALL: [ModuleKind; 36] = [
         ModuleKind::Drone,
         ModuleKind::Aether,
         ModuleKind::Larsen,
@@ -134,6 +136,7 @@ impl ModuleKind {
         ModuleKind::Sibyl,
         ModuleKind::Quartz,
         ModuleKind::Stormo,
+        ModuleKind::Stems,
     ];
 
     pub fn def(self) -> &'static ModuleDef {
@@ -173,6 +176,7 @@ impl ModuleKind {
             ModuleKind::Sibyl => &sibyl::DEF,
             ModuleKind::Quartz => &quartz::DEF,
             ModuleKind::Stormo => &stormo::DEF,
+            ModuleKind::Stems => &stems::DEF,
             ModuleKind::Ext(e) => super::node_plugin::ext(e).def,
         }
     }
@@ -248,6 +252,7 @@ impl ModuleKind {
             ModuleKind::Sibyl => Box::new(sibyl::Sibyl::new(params, midi.clone(), sample_rate)),
             ModuleKind::Quartz => Box::new(quartz::Quartz::new(params, midi.clone(), sample_rate)),
             ModuleKind::Stormo => Box::new(stormo::Stormo::new(params, midi.clone(), sample_rate)),
+            ModuleKind::Stems => Box::new(stems::Stems::new(params, sample_rate)),
             ModuleKind::Ext(e) => super::node_plugin::processor(e, params, sample_rate),
         }
     }
@@ -262,6 +267,8 @@ pub struct ModuleParams {
     params: audioboard_node::Params,
     /// An audio file the module plays (empty for most modules).
     pub sample: crate::audio::sample::SampleSlot,
+    /// The tracks the module plays (Stems; empty for the others).
+    pub lanes: crate::audio::sample::Slot<stems::Lanes>,
 }
 
 impl ModuleParams {
@@ -270,6 +277,7 @@ impl ModuleParams {
             kind,
             params: audioboard_node::Params::new(kind.def()),
             sample: Default::default(),
+            lanes: Default::default(),
         }
     }
 
@@ -279,6 +287,9 @@ impl ModuleParams {
         p.params.copy_from(&self.params);
         if let Some(s) = self.sample.get() {
             p.sample.set(Some(s));
+        }
+        if let Some(l) = self.lanes.get() {
+            p.lanes.set(Some(l));
         }
         p
     }

@@ -326,6 +326,42 @@ pub struct EngineShared {
     pub sync: super::sync::SyncShared,
     /// The song: the last cue applied and the transport's position.
     pub song: super::cue::SongShared,
+    /// How the engine uses the processor's cores.
+    pub cpu: CpuStats,
+}
+
+/// How the engine spreads its work over cores (see `engine::PARALLEL`),
+/// for the status bar.
+pub struct CpuStats {
+    /// Threads the engine can render on: the audio thread and its workers.
+    pub threads: AtomicU32,
+    /// Most threads that ran nodes in one pass since the UI last looked.
+    pub cores: AtomicU32,
+    /// Time spent in nodes over the time available, all cores together,
+    /// smoothed: past 1 only when several cores share it.
+    pub work: AtomicF32,
+    /// Passes are being spread over several cores (the patch is heavy
+    /// enough, see `engine::PARALLEL_LOAD`).
+    pub spreading: AtomicBool,
+    /// Nodes in the last pass: running, and resting unheard.
+    pub running: AtomicU32,
+    pub resting: AtomicU32,
+    /// Callbacks rendered so far.
+    pub callbacks: AtomicU32,
+}
+
+impl Default for CpuStats {
+    fn default() -> Self {
+        Self {
+            threads: AtomicU32::new(1),
+            cores: AtomicU32::new(0),
+            work: AtomicF32::new(0.0),
+            spreading: AtomicBool::new(false),
+            running: AtomicU32::new(0),
+            resting: AtomicU32::new(0),
+            callbacks: AtomicU32::new(0),
+        }
+    }
 }
 
 impl EngineShared {
@@ -346,6 +382,7 @@ impl EngineShared {
             input: super::input::Capture::new(),
             sync: super::sync::SyncShared::new(),
             song: Default::default(),
+            cpu: CpuStats::default(),
         }
     }
 }

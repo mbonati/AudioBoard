@@ -340,8 +340,9 @@ fn every_module_stays_finite_across_settings() {
                 }
             }
         }
-        // Its sound comes from the interface (see audio_in_node_reaches_the_board).
-        if kind == ModuleKind::AudioIn {
+        // Its sound comes from the interface (see audio_in_node_reaches_the_board),
+        // or from the files it is given (Stems' own tests).
+        if matches!(kind, ModuleKind::AudioIn | ModuleKind::Stems) {
             continue;
         }
         // Back to defaults it still makes sound.
@@ -2438,7 +2439,7 @@ fn palette_categories_fold() {
         !shows(&texts, "Oscillator") && shows(&texts, "SOURCES"),
         "folded"
     );
-    assert!(shows(&texts, "14"), "a folded category shows its count");
+    assert!(shows(&texts, "15"), "a folded category shows its count");
     assert!(shows(&texts, "Reverb"), "the others stay open");
 
     // Searching opens what matches; clearing it folds it again.
@@ -13920,6 +13921,67 @@ mod song_mode {
     }
 
     #[test]
+    fn stems_play_the_slice_of_each_step_on_its_bar() {
+        use crate::audio::modules::stems::{self, Clip, Lane, Slice};
+        let (mut g, a, mut e) = setup();
+        let st = g.add_module(ModuleKind::Stems, pos2(0.0, 0.0), &a);
+        // Heard (a node nobody hears rests).
+        let m = g.add_mixer(pos2(300.0, 0.0), &a);
+        g.connect(port(st, 0), port(m, 0), &a);
+        let p = module_params(&g, st);
+        let ramp: Vec<f32> = (0..48_000 * 16).map(|i| i as f32 / 768_000.0).collect();
+        let mut lane = Lane::pending("ramp.wav");
+        lane.loading = false;
+        lane.clip = Some(Arc::new(Clip::new(48_000.0, ramp, Vec::new())));
+        p.lanes.set(Some(Arc::new(vec![lane])));
+
+        // Scenes A, B and C, a bar each (2 s at 120); A and B have slices.
+        let mut song = Song::default();
+        let sa = song.add_scene(song::capture(&g, &song, 0));
+        let sb = song.add_scene(song::capture(&g, &song, 0));
+        let sc = song.add_scene(song::capture(&g, &song, 0));
+        stems::add_slice(&p, Slice { start: 8.0, end: 10.0, scene: sa });
+        stems::add_slice(&p, Slice { start: 4.0, end: 5.0, scene: sb });
+        song.steps = [sa, sb, sc]
+            .iter()
+            .map(|&id| Step {
+                bars: 1,
+                ..Step::new(id)
+            })
+            .collect();
+        song.steps[2].then = Then::Stop;
+        song.on = true;
+        g.song = song;
+        a.shared.tempo.set(120.0);
+        a.shared.running.store(false, Ordering::Relaxed);
+
+        let mut player = Player::default();
+        play(&mut g, &a, &mut e, &mut player, 4800, 480, |_, _, _| {});
+        a.shared.running.store(true, Ordering::Relaxed);
+        // Where the stems are, at a few beats.
+        let mut at: Vec<(f64, f32, f32)> = Vec::new();
+        play(&mut g, &a, &mut e, &mut player, 48_000 * 6 + 24_000, 480, |_, _, beat| {
+            for b in [1.0, 3.5, 5.0, 7.5, 9.0] {
+                if (beat - b).abs() < 0.02 && at.iter().all(|x| x.0 != b) {
+                    let pos = (p.viz[stems::viz::POS].get() * 20.0).round() / 20.0;
+                    at.push((b, pos, p.viz[stems::viz::SLICE].get()));
+                }
+            }
+        });
+        assert_eq!(
+            at,
+            [
+                (1.0, 8.5, 1.0),  // A: its slice, from its start
+                (3.5, 9.75, 1.0), //    on
+                (5.0, 4.5, 2.0),  // B on its bar: a 1 s slice…
+                (7.5, 4.75, 2.0), //    cycling
+                (9.0, 5.5, -1.0), // C: no slice, silent (running on)
+            ],
+            "beat, playhead, slice"
+        );
+    }
+
+    #[test]
     fn steps_change_on_the_bar_and_hold_repeats_until_asked() {
         let (mut g, a, mut e) = setup();
         let (d, ..) = board(&mut g, &a);
@@ -14297,4 +14359,48 @@ fn stormo_full_swarm_runs_faster_than_real_time() {
     let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
     eprintln!("full swarm: {secs:.3} s for 1 s");
     assert!(secs < limit, "1 s of a full swarm took {secs:.2} s");
+}
+
+/// Spread over several cores, the engine plays exactly the samples it plays
+/// on one: many branches side by side, MIDI cables, nodes resting unheard,
+/// a bypass switched halfway, sinks summed into the device.
+#[test]
+fn several_cores_render_the_same_samples_as_one() {
+    let render = |parallel: bool| {
+        let (mut g, a, mut e) = setup();
+        crate::perf::wide_patch(&mut g, &a, 2);
+        if parallel {
+            e.force_parallel(3);
+        } else {
+            e.set_parallel(false);
+        }
+        let mut out = render_buf(&mut e, 48_000);
+        let filter = g.nodes.iter().find(|n| {
+            matches!(&n.kind, NodeKind::Module(m) if m.params.kind == ModuleKind::Filter)
+        });
+        filter.expect("a filter").set_bypass(true);
+        // Past two seconds, so the unheard voice rests.
+        out.extend(render_buf(&mut e, 72_000));
+        // What the status bar shows.
+        let cpu = &a.shared.cpu;
+        assert_eq!(cpu.resting.load(Ordering::Relaxed), 2, "the unheard voice rests");
+        assert!(cpu.running.load(Ordering::Relaxed) > 40);
+        let (threads, cores) = (cpu.threads.load(Ordering::Relaxed), cpu.cores.load(Ordering::Relaxed));
+        if parallel {
+            assert_eq!(threads, 4, "the audio thread and three workers");
+            assert!((2..=4).contains(&cores), "several cores ran nodes: {cores}");
+        } else {
+            assert_eq!((threads, cores), (1, 1));
+        }
+        (out, e.parallel_passes())
+    };
+    let (one, _) = render(false);
+    assert!(one.iter().any(|s| s.abs() > 1e-3), "the patch plays");
+    let (many, spread) = render(true);
+    assert!(spread > 100, "passes ran on several cores: {spread}");
+    let differ = one
+        .iter()
+        .zip(&many)
+        .position(|(a, b)| a.to_bits() != b.to_bits());
+    assert_eq!(differ, None, "several cores differ from one");
 }
