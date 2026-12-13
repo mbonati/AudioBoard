@@ -153,6 +153,9 @@ pub struct AudioBoardApp {
     mix_tab: Option<NodeId>,
     /// The docked MixConsoles last frame: one docked since comes to the front.
     mix_dock_seen: Vec<NodeId>,
+    /// A MixConsole window asked to show a node: the board's window comes
+    /// forward.
+    show_board: bool,
     player: Player,
     /// Where the song's reading of the MIDI stream is.
     song_midi: u32,
@@ -230,6 +233,10 @@ impl AudioBoardApp {
             let Some(NodeKind::Mixer(m)) = self.graph.node_mut(id).map(|n| &mut n.kind) else {
                 continue;
             };
+            // Asked to show one of its channels: the window comes forward.
+            if m.reveal.is_some_and(|r| r.since.is_none()) {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            }
             let ((events, changes), closed) = ctx.show_viewport_immediate(viewport, builder, |ui, _| {
                 let closed = ui.input(|i| i.viewport().close_requested());
                 let events = CentralPanel::default()
@@ -278,6 +285,28 @@ impl AudioBoardApp {
                 self.mix_tab = Some(id);
             }
         }
+        if let Some(port) = events.show {
+            self.show_source(id, port);
+        }
+    }
+
+    /// Shows on the board the node patched into input `port` of Mixer `id`:
+    /// the node view, zoomed onto it and selected.
+    fn show_source(&mut self, id: NodeId, port: usize) {
+        let Some(src) = self
+            .graph
+            .cables
+            .iter()
+            .find(|c| c.to.node == id && c.to.port == port)
+            .map(|c| c.from.node)
+        else {
+            return;
+        };
+        if self.graph.tracks.view == View::Tracks {
+            self.toggle_view();
+        }
+        self.editor.show_node(&mut self.graph, src);
+        self.show_board = true;
     }
 
     /// The Mixers whose MixConsole is docked under the board, in board order.
@@ -296,6 +325,14 @@ impl AudioBoardApp {
         // A console docked (or opened) just now comes to the front.
         for id in docked {
             if !self.mix_dock_seen.contains(id) {
+                self.mix_tab = Some(*id);
+            }
+        }
+        // So does one asked to show a channel (a node's MixConsole button).
+        for id in docked {
+            if matches!(self.graph.node(*id).map(|n| &n.kind),
+                Some(NodeKind::Mixer(m)) if m.reveal.is_some_and(|r| r.since.is_none()))
+            {
                 self.mix_tab = Some(*id);
             }
         }
@@ -459,6 +496,7 @@ impl AudioBoardApp {
             show_song: false,
             mix_tab: None,
             mix_dock_seen: Vec::new(),
+            show_board: false,
             player: Player::default(),
             song_midi,
             song_edited: (false, 0.0),
@@ -1510,6 +1548,8 @@ impl AudioBoardApp {
         if self.graph.song.steps.is_empty() {
             return;
         }
+        // With one node selected on the board, the arrows walk the patch.
+        let walking = self.graph.tracks.view == View::Nodes && self.editor.selected.len() == 1;
         let ask = ui.input(|i| {
             if i.modifiers.any() {
                 return None;
@@ -1517,7 +1557,9 @@ impl AudioBoardApp {
             if let Some(k) = DIGITS.iter().position(|k| i.key_pressed(*k)) {
                 return Some(song::MidiAsk::Step(k));
             }
-            if i.key_pressed(Key::ArrowRight) {
+            if walking {
+                None
+            } else if i.key_pressed(Key::ArrowRight) {
                 Some(song::MidiAsk::Next)
             } else if i.key_pressed(Key::ArrowLeft) {
                 Some(song::MidiAsk::Previous)
@@ -1913,6 +1955,9 @@ impl eframe::App for AudioBoardApp {
         }
         super::mixer::set_device_channels(self.audio.info.channels);
         self.mix_consoles(ui.ctx());
+        if std::mem::take(&mut self.show_board) {
+            ui.ctx().send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
         if ui.memory(|m| m.focused().is_none()) {
             if ui.input(|i| i.key_pressed(Key::Space)) {
                 self.transport_pressed(now);

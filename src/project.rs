@@ -230,6 +230,9 @@ enum KindData {
         /// The FX returns.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         returns: Vec<StripData>,
+        /// Names given to sends A–D.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        send_names: Vec<String>,
     },
     Module {
         module: String,
@@ -309,15 +312,19 @@ struct StripData {
     mute: bool,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     route: u32,
+    /// The name given to it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
 }
 
 impl StripData {
-    fn of(s: &BusStrip) -> Self {
+    fn of(s: &BusStrip, name: &str) -> Self {
         Self {
             fader: s.fader.get(),
             pan: s.pan.get(),
             mute: s.mute.load(Ordering::Relaxed),
             route: s.route.load(Ordering::Relaxed),
+            name: name.trim().to_owned(),
         }
     }
 
@@ -422,8 +429,13 @@ fn node_data(
                 } else {
                     Vec::new()
                 },
-                groups: p.groups.iter().map(StripData::of).collect(),
-                returns: p.returns.iter().map(StripData::of).collect(),
+                groups: p.groups.iter().zip(&m.bus_names.groups).map(|(s, n)| StripData::of(s, n)).collect(),
+                returns: p.returns.iter().zip(&m.bus_names.returns).map(|(s, n)| StripData::of(s, n)).collect(),
+                send_names: if m.bus_names.sends.iter().all(|n| n.trim().is_empty()) {
+                    Vec::new()
+                } else {
+                    m.bus_names.sends.iter().map(|n| n.trim().to_owned()).collect()
+                },
             }
         }
         NodeKind::Plugin(p) => KindData::Plugin {
@@ -620,6 +632,7 @@ fn instantiate(
                 send_routes,
                 groups,
                 returns,
+                send_names,
             } => {
                 let r = Ordering::Relaxed;
                 let console = console.map(|c| Console {
@@ -675,6 +688,15 @@ fn instantiate(
                 let id = graph.add_mixer_with(pos, Arc::new(p), console, audio);
                 if let Some(NodeKind::Mixer(m)) = graph.node_mut(id).map(|n| &mut n.kind) {
                     m.names = names;
+                    for (n, d) in m.bus_names.groups.iter_mut().zip(groups.iter()) {
+                        n.clone_from(&d.name);
+                    }
+                    for (n, d) in m.bus_names.returns.iter_mut().zip(returns.iter()) {
+                        n.clone_from(&d.name);
+                    }
+                    for (n, d) in m.bus_names.sends.iter_mut().zip(send_names.iter()) {
+                        n.clone_from(d);
+                    }
                 }
                 id
             }

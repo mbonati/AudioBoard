@@ -134,6 +134,12 @@ enum Action {
     ToggleGroup(GroupId),
     StartRename(GroupId),
     RenameGroup(GroupId, String),
+    /// Name one node (this instance; its kind stays the same).
+    StartRenameNode(NodeId),
+    RenameNode(NodeId, String),
+    /// Open the MixConsole of the Mixer this node plays into, at its
+    /// channel.
+    RevealInMixer(NodeId),
     /// Wait for a click on a control to map this MIDI node to.
     StartMapping(NodeId),
     CancelMapping,
@@ -154,8 +160,15 @@ enum Action {
 }
 
 /// A module title being edited in place.
+/// What is being renamed.
+#[derive(Clone, Copy, PartialEq)]
+enum Renamed {
+    Group(GroupId),
+    Node(NodeId),
+}
+
 struct Rename {
-    gid: GroupId,
+    what: Renamed,
     text: String,
     /// Focus the field on its first frame.
     fresh: bool,
@@ -435,6 +448,11 @@ impl Editor {
                     .contains(q)
             })
             .map(|n| n.id)
+    }
+
+    /// Zooms onto node `id` and selects it, as Z does (from the MixConsole).
+    pub fn show_node(&mut self, graph: &mut Graph, id: NodeId) {
+        self.focus_on(graph, vec![id], self.now);
     }
 
     /// Zooms until `ids` fill the view (past 100%, unlike fitting), brings
@@ -887,9 +905,9 @@ impl Editor {
             let head = Rect::from_min_size(frame.min, vec2(frame.width(), nodes::HEADER_H * z));
             let resp = ui.interact(head, Id::unique(("group", gid)), Sense::CLICK | Sense::DRAG);
             item_pan += module_pointer(ui, &resp, g, selected, (additive, picks), z, &mut actions);
-            let renaming = self.renaming.as_ref().is_some_and(|r| r.gid == gid);
+            let renaming = self.renaming.as_ref().is_some_and(|r| r.what == Renamed::Group(gid));
             let h = groups::draw_frame(ui, &painter, g, frame, selected, renaming, z);
-            self.title_editor(ui, gid, h.title_rect, &mut actions);
+            self.title_editor(ui, Renamed::Group(gid), h.title_rect, &mut actions);
             push_header(h, gid, &mut actions);
         }
 
@@ -923,6 +941,15 @@ impl Editor {
             .collect();
         let mut map_button = None;
         let tempo = graph.tempo;
+        let mix_channels: HashSet<NodeId> = graph
+            .nodes
+            .iter()
+            .map(|n| n.id)
+            .filter(|&id| graph.mixer_channel_of(id).is_some())
+            .collect();
+        // The node being renamed: its field goes over the title once the
+        // nodes are drawn.
+        let mut node_rename = None;
         for (idx, node) in graph.nodes.iter_mut().enumerate() {
             // Iris runs its scene changes and its window even when not drawn.
             if let NodeKind::Module(m) = &node.kind
@@ -974,12 +1001,24 @@ impl Editor {
                 hits: &hits,
                 tempo,
             };
-            let header = nodes::frame(&view, node, selected);
+            let header = nodes::frame(&view, node, selected, mix_channels.contains(&id));
             if header.close {
                 actions.push(Action::Remove(id));
             }
             if header.bypass {
                 actions.push(Action::ToggleBypass(vec![id]));
+            }
+            if header.mix {
+                actions.push(Action::RevealInMixer(id));
+            }
+            if self.renaming.as_ref().is_some_and(|r| r.what == Renamed::Node(id)) {
+                // Over the title, between the LED and the header's buttons.
+                let w = (node.size().x - 32.0 - 62.0).max(80.0);
+                let title = self.to_screen_rect(Rect::from_min_size(
+                    node.pos + vec2(31.0, 3.0),
+                    vec2(w, nodes::HEADER_H - 6.0),
+                ));
+                node_rename = Some((id, title));
             }
             let on_header = body
                 .interact_pointer_pos()
@@ -1122,6 +1161,9 @@ impl Editor {
                 );
             }
         }
+        if let Some((id, title)) = node_rename {
+            self.title_editor(ui, Renamed::Node(id), title, &mut actions);
+        }
 
         // --- Collapsed modules -------------------------------------------
         for card in &cards {
@@ -1145,11 +1187,11 @@ impl Editor {
                 }
             };
             let ports = (card.ins.as_slice(), card.outs.as_slice());
-            let renaming = self.renaming.as_ref().is_some_and(|r| r.gid == gid);
+            let renaming = self.renaming.as_ref().is_some_and(|r| r.what == Renamed::Group(gid));
             let h = groups::draw_card(
                 ui, &painter, graph, g, card.rect, ports, connected, selected, renaming, z,
             );
-            self.title_editor(ui, gid, h.title_rect, &mut actions);
+            self.title_editor(ui, Renamed::Group(gid), h.title_rect, &mut actions);
             push_header(h, gid, &mut actions);
 
             let accent_of = |pr: &PortRef| graph.node(pr.node).map_or(theme::ACCENT, |n| n.accent);
@@ -1384,9 +1426,11 @@ impl Editor {
                         subject_heading(ui, subject.as_deref().unwrap_or(&n.title));
                         node_menu(
                             ui,
+                            id,
                             n.collapsed,
                             n.is_effect(),
                             graph.group_of(id).is_some(),
+                            graph.mixer_channel_of(id).is_some(),
                             &mut actions,
                         )
                     }
@@ -1640,10 +1684,30 @@ impl Editor {
                 (None, None) => {}
             }
         }
-        if (pressed(Key::Enter) || pressed(Key::F2))
-            && let Some(g) = self.selected_group(graph)
-        {
-            actions.push(Action::StartRename(g.id));
+        // With one node selected, the arrows walk the patch: → to the node
+        // it feeds, ← to the one feeding it, zoomed onto as Z does.
+        if !cmd && !shift && self.selected.len() == 1 {
+            let step = if pressed(Key::ArrowRight) {
+                Some(true)
+            } else if pressed(Key::ArrowLeft) {
+                Some(false)
+            } else {
+                None
+            };
+            if let (Some(down), Some(&id)) = (step, self.selected.iter().next())
+                && let Some(&next) = graph.neighbours(id, down).first()
+            {
+                actions.push(Action::Focus(vec![next]));
+            }
+        }
+        if pressed(Key::Enter) || pressed(Key::F2) {
+            if let Some(g) = self.selected_group(graph) {
+                actions.push(Action::StartRename(g.id));
+            } else if self.selected.len() == 1
+                && let Some(&id) = self.selected.iter().next()
+            {
+                actions.push(Action::StartRenameNode(id));
+            }
         }
         if cmd && pressed(Key::G) {
             actions.push(if shift {
@@ -1773,13 +1837,19 @@ impl Editor {
         }
     }
 
-    /// While renaming a module: a text field over its title. Enter or a
-    /// click elsewhere keeps the new name, Esc cancels.
-    fn title_editor(&mut self, ui: &mut Ui, gid: GroupId, rect: Rect, actions: &mut Vec<Action>) {
-        let Some(r) = self.renaming.as_mut().filter(|r| r.gid == gid) else {
+    /// While renaming a module or a node: a text field over its title.
+    /// Enter or a click elsewhere keeps the new name, Esc cancels.
+    fn title_editor(&mut self, ui: &mut Ui, what: Renamed, rect: Rect, actions: &mut Vec<Action>) {
+        let Some(r) = self.renaming.as_mut().filter(|r| r.what == what) else {
             return;
         };
-        let id = Id::unique(("rename", gid));
+        let id = Id::unique((
+            "rename",
+            match what {
+                Renamed::Group(g) => (0u8, g),
+                Renamed::Node(n) => (1u8, n),
+            },
+        ));
         let edit = egui::TextEdit::singleline(&mut r.text)
             .id(id)
             .font(theme::strong(11.5 * self.zoom))
@@ -1798,9 +1868,19 @@ impl Editor {
             resp.request_focus();
             r.fresh = false;
         } else if resp.lost_focus() {
+            let escaped = ui.input(|i| i.key_pressed(Key::Escape));
+            // The Enter (or Esc) that ends the edit is spent here: the
+            // board's own Enter would start renaming again this frame.
+            ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, Key::Enter);
+                i.consume_key(egui::Modifiers::NONE, Key::Escape);
+            });
             let name = r.text.trim().to_owned();
-            if !ui.input(|i| i.key_pressed(Key::Escape)) && !name.is_empty() {
-                actions.push(Action::RenameGroup(gid, name));
+            if !escaped && !name.is_empty() {
+                actions.push(match what {
+                    Renamed::Group(gid) => Action::RenameGroup(gid, name),
+                    Renamed::Node(id) => Action::RenameNode(id, name),
+                });
             }
             self.renaming = None;
         }
@@ -1936,7 +2016,7 @@ impl Editor {
                 Action::StartRename(gid) => {
                     if let Some(g) = graph.group(gid) {
                         self.renaming = Some(Rename {
-                            gid,
+                            what: Renamed::Group(gid),
                             text: g.title.clone(),
                             fresh: true,
                             select: true,
@@ -1944,6 +2024,20 @@ impl Editor {
                     }
                 }
                 Action::RenameGroup(gid, title) => graph.rename_group(gid, &title),
+                Action::StartRenameNode(id) => {
+                    if let Some(n) = graph.node(id) {
+                        self.renaming = Some(Rename {
+                            what: Renamed::Node(id),
+                            text: n.title.clone(),
+                            fresh: true,
+                            select: true,
+                        });
+                    }
+                }
+                Action::RenameNode(id, title) => graph.rename_node(id, &title),
+                Action::RevealInMixer(id) => {
+                    graph.reveal_in_mixer(id);
+                }
                 Action::StartMapping(id) => self.mapping = Some(id),
                 Action::CancelMapping => self.mapping = None,
                 Action::SetTarget(id, target) => graph.set_target(id, target),
@@ -2521,11 +2615,14 @@ fn toggle_bypass(graph: &Graph, ids: &[NodeId]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn node_menu(
     ui: &mut Ui,
+    id: NodeId,
     collapsed: bool,
     effect: bool,
     in_group: bool,
+    in_mixer: bool,
     actions: &mut Vec<Action>,
 ) {
     let fold = if collapsed { "Expand" } else { "Collapse" };
@@ -2535,6 +2632,10 @@ fn node_menu(
             ui.close();
         }
     };
+    item("Rename…", "Enter", Action::StartRenameNode(id));
+    if in_mixer {
+        item("Show in MixConsole", "", Action::RevealInMixer(id));
+    }
     item(fold, "C", Action::CollapseSelection);
     item("Zoom to node", "Z", Action::FocusSelection);
     if effect {

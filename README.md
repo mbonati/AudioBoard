@@ -1492,7 +1492,9 @@ compact card on the canvas. **MIXCONSOLE** opens it in a window of its own, with
 - pan, M and S;
 - a long fader on a dB scale, with stereo meters and clip lights;
 - the level and peak readouts;
-- a coloured name plate: click a channel's name to type a new one.
+- a coloured name plate: click it to type a name, on channels, FX returns, groups and sends alike (empty
+  shows the usual one: the source, RET A, GROUP 1, SEND A). A group's name also shows in the routing tags
+  and menus ("Group 1 · Drums").
 
 Every control there behaves as it does on the card: drag it, double-click to reset, and MIDI learn works in
 the window too. The mixer's settings, names included, are saved with the project.
@@ -1713,7 +1715,7 @@ Gain staging follows a DAW's:
 |--------|---------|
 | Switch between the node view and the track view | V, or the two buttons right of the project name (see Track view) |
 | Show / hide the song (scenes and steps) | S, or the SONG chip in the toolbar (see Song Mode) |
-| Play a step of the song next | 1–9, or ← / → for the step before or after (see Song Mode) |
+| Play a step of the song next | 1–9, or ← / → for the step before or after (see Song Mode); with one node selected on the board, the arrows walk the patch instead |
 | Add a node or a library module | drag it from the palette onto the canvas (or click it), or right-click the canvas |
 | Connect | drag from a port to the opposite kind (output → input or vice versa) |
 | Reconnect / unplug a cable | drag it away from the input it is plugged into |
@@ -1725,6 +1727,8 @@ Gain staging follows a DAW's:
 | Move / delete / duplicate the selection | drag a selected node / Del / Cmd+D (inner cables are copied) |
 | Delete a node | the × in its header, Del, or right-click → Delete: AudioBoard asks first (Enter deletes, Esc cancels), since deleting can't be undone |
 | Make a module from the selection | **Make module** on the selection bar, Cmd+G, or right-click → Make module |
+| Walk the patch | with one node selected, → zooms onto the node it feeds, ← onto the one feeding it (by port, then top to bottom); Z goes back |
+| Rename a node | Enter or F2 with the node selected, or right-click → Rename…: the name of this instance ("Hall" for a Reverb); its kind stays the same, and the name is saved |
 | Rename a module | Enter or F2 with the module selected, or right-click → Rename… (Enter confirms, Esc cancels) |
 | Dissolve a module | Cmd+Shift+G, the × in the module's header, or right-click → Ungroup |
 | Collapse / expand a node or a module | arrow in the header, double-click the title, the C key, or right-click → Collapse |
@@ -1742,6 +1746,8 @@ Gain staging follows a DAW's:
 | Record / stop recording | REC in the toolbar, or R; stopping opens the export (see Recording and export) |
 | Tempo | drag the BPM field, click it to type, TAP or T to tap it |
 | Bind a MIDI controller to a control | **MIDI LEARN** in the toolbar, click the control, move the controller; ⌫ removes, Esc ends (see MIDI learn) |
+| Find a channel's node | in the MixConsole, click the source's name above a channel's (or FX return's) routing slot: the board switches to the node view, zooms onto that node and selects it |
+| Find a node's channel | the fader button in the header of a node that plays into a Mixer (or right-click → Show in MixConsole): opens that MixConsole, brings the channel into view and flashes it |
 | Open a Mixer's MixConsole | **MIXCONSOLE** on the Mixer; **Dock** / **Undock** in its toolbar moves it under the board (a tab per Mixer) or to a window |
 | Show / hide the oscilloscope and spectrum | panel button in the toolbar |
 
@@ -2497,6 +2503,11 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
 - **MixConsole.** DAW-style strips: dB-scaled faders, stereo meters with clip lights, level and peak
   readouts, coloured name plates. It opens in a window of its own, or docks under the board, in the node
   view and the track view, with a tab for each docked Mixer.
+- **Names everywhere.** Channels, FX returns, groups and sends take a name typed on their plate, saved in the
+  project; group names show in the routing tags and menus.
+- **Show in MixConsole.** A node that plays into a Mixer (directly or through effects) has a fader button in its
+  header: it opens that MixConsole at its channel, which flashes. The other way, a click on the source's name
+  at the top of a strip zooms the board onto that node.
 - **Faster to read.** The canvas card was redrawn: channel rows with pan, the four send knobs, fader, meter
   and route tag, then an FX section and the master row.
 
@@ -2508,6 +2519,10 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
   subdivisions in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own
   outputs for the headphones.
 - **MIDI learn** on every knob, fader and button, from the toolbar's MIDI LEARN button, saved in the project.
+- **Rename nodes.** Any node on the board can get a name of its own (Enter, F2 or right-click → Rename…):
+  the instance is renamed, its kind stays the same.
+- **Walk the patch.** With one node selected, → zooms onto the node it feeds and ← onto the one feeding
+  it.
 
 **Performance**
 
