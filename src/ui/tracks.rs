@@ -554,6 +554,7 @@ impl TrackView {
                 collapsed: !open,
                 selected: self.selected == Some(id),
                 bypass: d.bypass,
+                mix: false,
             },
         );
         if card.close {

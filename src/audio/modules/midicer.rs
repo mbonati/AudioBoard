@@ -94,7 +94,11 @@ pub mod data {
     pub const CV2_VAR: usize = 26;
     pub const CV2_LEGATO: usize = 27;
     pub const CV2_REST: usize = 28;
-    pub const LEN: usize = 29;
+    /// The key (0 C … 11 B) and the scale or chord (an index in
+    /// `SCALES`, 0 FREE: the faders as drawn) the faders were set from.
+    pub const KEY: usize = 29;
+    pub const SCALE: usize = 30;
+    pub const LEN: usize = 31;
 }
 
 const DATA: [f32; data::LEN] = [
@@ -102,7 +106,138 @@ const DATA: [f32; data::LEN] = [
     1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, // dice, dice, unlocked, playing, no triplets/32nds
     1.0, 2.0, 0.0, // seeds, restarts
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, // CV routing off
+    0.0, 0.0, // key of C, free faders
 ];
+
+/// A scale or chord the melody can be drawn from: its name, its chord
+/// symbol (after the key: "m7"; None for a scale) and its notes in
+/// semitones above the key.
+pub struct Scale {
+    pub name: &'static str,
+    pub symbol: Option<&'static str>,
+    pub notes: &'static [u8],
+}
+
+const fn scale(name: &'static str, notes: &'static [u8]) -> Scale {
+    Scale { name, symbol: None, notes }
+}
+
+const fn chord(name: &'static str, symbol: &'static str, notes: &'static [u8]) -> Scale {
+    Scale { name, symbol: Some(symbol), notes }
+}
+
+/// What SCALE picks: 0 leaves the faders as drawn.
+pub const SCALES: [Scale; 27] = [
+    scale("Free", &[]),
+    scale("Major", &[0, 2, 4, 5, 7, 9, 11]),
+    scale("Minor", &[0, 2, 3, 5, 7, 8, 10]),
+    scale("Harmonic minor", &[0, 2, 3, 5, 7, 8, 11]),
+    scale("Melodic minor", &[0, 2, 3, 5, 7, 9, 11]),
+    scale("Dorian", &[0, 2, 3, 5, 7, 9, 10]),
+    scale("Phrygian", &[0, 1, 3, 5, 7, 8, 10]),
+    scale("Lydian", &[0, 2, 4, 6, 7, 9, 11]),
+    scale("Mixolydian", &[0, 2, 4, 5, 7, 9, 10]),
+    scale("Locrian", &[0, 1, 3, 5, 6, 8, 10]),
+    scale("Major pentatonic", &[0, 2, 4, 7, 9]),
+    scale("Minor pentatonic", &[0, 3, 5, 7, 10]),
+    scale("Blues", &[0, 3, 5, 6, 7, 10]),
+    scale("Whole tone", &[0, 2, 4, 6, 8, 10]),
+    chord("Major", "", &[0, 4, 7]),
+    chord("Minor", "m", &[0, 3, 7]),
+    chord("Diminished", "dim", &[0, 3, 6]),
+    chord("Augmented", "aug", &[0, 4, 8]),
+    chord("Sus2", "sus2", &[0, 2, 7]),
+    chord("Sus4", "sus4", &[0, 5, 7]),
+    chord("Major 7th", "maj7", &[0, 4, 7, 11]),
+    chord("Dominant 7th", "7", &[0, 4, 7, 10]),
+    chord("Minor 7th", "m7", &[0, 3, 7, 10]),
+    chord("Half-diminished", "m7♭5", &[0, 3, 6, 10]),
+    chord("Diminished 7th", "dim7", &[0, 3, 6, 9]),
+    chord("Add 9", "add9", &[0, 2, 4, 7]),
+    chord("Minor 9th", "m9", &[0, 2, 3, 7, 10]),
+];
+
+pub const KEY_NAMES: [&str; 12] = [
+    "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
+];
+
+/// The semitones (C to B) a scale or chord holds in a key; None for FREE.
+pub fn scale_notes(key: usize, scale: usize) -> Option<[bool; 12]> {
+    let sc = SCALES.get(scale).filter(|_| scale > 0)?;
+    let mut on = [false; 12];
+    for &n in sc.notes {
+        on[(key + n as usize) % 12] = true;
+    }
+    Some(on)
+}
+
+/// The key and scale chosen (FREE: 0).
+pub fn key_scale(p: &ModuleParams) -> (usize, usize) {
+    (
+        (p.data[data::KEY].get().round().max(0.0) as usize) % 12,
+        (p.data[data::SCALE].get().round().max(0.0) as usize).min(SCALES.len() - 1),
+    )
+}
+
+/// Sets the key and scale and draws the faders from them: the scale's
+/// notes fully up, the others off. FREE leaves the faders as they are.
+pub fn set_scale(p: &ModuleParams, key: usize, scale: usize) {
+    p.data[data::KEY].set((key % 12) as f32);
+    p.data[data::SCALE].set(scale.min(SCALES.len() - 1) as f32);
+    if let Some(on) = scale_notes(key, scale) {
+        for (i, on) in on.into_iter().enumerate() {
+            p.data[data::WEIGHTS + i].set(if on { 1.0 } else { 0.0 });
+        }
+    }
+}
+
+/// The lowest a diced fader goes: every note it dices stays in play.
+pub const DICE_FLOOR: f32 = 0.1;
+
+/// DICE % on the faders: each note of the scale or chord (FREE: each note
+/// switched on, or all twelve if none is) gets a random probability between
+/// DICE_FLOOR and 100%, so some notes come up more often than others. The
+/// notes switched off stay off, and the scale stays chosen.
+pub fn dice_weights(p: &ModuleParams, from: u32) {
+    let (key, scale) = key_scale(p);
+    let on = scale_notes(key, scale).unwrap_or_else(|| {
+        let on: [bool; 12] = std::array::from_fn(|i| p.data[data::WEIGHTS + i].get() > 0.0);
+        if on.iter().any(|&o| o) { on } else { [true; 12] }
+    });
+    let mut rng = Rng::new(from.wrapping_mul(2_891_336_453).wrapping_add(0x0D1C_E5ED));
+    for (i, on) in on.into_iter().enumerate() {
+        let w = if on {
+            // Rounded to whole percents, as the faders show them.
+            ((DICE_FLOOR + rng.unit() * (1.0 - DICE_FLOOR)) * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+        p.data[data::WEIGHTS + i].set(w);
+    }
+}
+
+/// After a fader moved: a note switched on outside the scale, or one of
+/// its notes switched off, makes the faders FREE again.
+pub fn faders_moved(p: &ModuleParams) {
+    let (key, scale) = key_scale(p);
+    if let Some(on) = scale_notes(key, scale)
+        && (0..12).any(|i| (p.data[data::WEIGHTS + i].get() > 0.0) != on[i])
+    {
+        p.data[data::SCALE].set(0.0);
+    }
+}
+
+/// "D dorian", "Am7", or None when the faders are FREE.
+pub fn scale_label(p: &ModuleParams) -> Option<String> {
+    let (key, scale) = key_scale(p);
+    (scale > 0).then(|| {
+        let sc = &SCALES[scale];
+        match sc.symbol {
+            Some(symbol) => format!("{}{symbol}", KEY_NAMES[key]),
+            None => format!("{} {}", KEY_NAMES[key], sc.name.to_lowercase()),
+        }
+    })
+}
 
 /// `viz[CURRENT]`: the note sounding, or −1.
 pub const CURRENT: usize = 0;
@@ -125,7 +260,7 @@ pub static DEF: ModuleDef = ModuleDef {
     midi_out: true,
     data: &DATA,
     display_h: 96.0,
-    controls_h: 46.0,
+    controls_h: 70.0,
     viz: 2,
 };
 
@@ -833,6 +968,75 @@ mod tests {
             0.5,
             "above the probability: unchanged"
         );
+    }
+
+    #[test]
+    fn a_scale_or_chord_in_a_key_draws_the_faders() {
+        let p = ModuleParams::new(super::super::ModuleKind::Midicer);
+        let minor = SCALES.iter().position(|s| s.name == "Minor").unwrap();
+        set_scale(&p, 9, minor); // A minor: the white keys
+        let s = Settings::read(&p);
+        let white = [0, 2, 4, 5, 7, 9, 11];
+        for i in 0..12 {
+            assert_eq!(s.weights[i] > 0.0, white.contains(&i), "semitone {i}");
+        }
+        assert_eq!(scale_label(&p).as_deref(), Some("A minor"));
+        for r in 0..100 {
+            let n = pick_note(&s, r as f32 / 100.0).unwrap();
+            assert!(white.contains(&(n.rem_euclid(12) as usize)));
+        }
+
+        let m7 = SCALES.iter().position(|s| s.symbol == Some("m7")).unwrap();
+        set_scale(&p, 2, m7); // Dm7: D F A C
+        let on: Vec<usize> = (0..12).filter(|&i| p.data[data::WEIGHTS + i].get() > 0.0).collect();
+        assert_eq!(on, [0, 2, 5, 9]);
+        assert_eq!(scale_label(&p).as_deref(), Some("Dm7"));
+        let s = Settings::read(&p);
+        assert_eq!(quantize(&s, 51.0), Some(50), "E♭ to D, in the chord");
+
+        // A fader weaker but within the chord keeps it; a note outside frees it.
+        p.data[data::WEIGHTS + 2].set(0.5);
+        faders_moved(&p);
+        assert_eq!(key_scale(&p), (2, m7));
+        p.data[data::WEIGHTS + 4].set(0.7);
+        faders_moved(&p);
+        assert_eq!(key_scale(&p).1, 0);
+        assert_eq!(scale_label(&p), None);
+        // DICE % on a chord: its notes get random probabilities, the rest stay off.
+        set_scale(&p, 9, m7); // Am7: A C E G
+        let chord = [0, 4, 7, 9];
+        let mut seen = std::collections::HashSet::new();
+        for from in 0..20 {
+            dice_weights(&p, from);
+            for i in 0..12 {
+                let w = p.data[data::WEIGHTS + i].get();
+                if chord.contains(&i) {
+                    assert!((DICE_FLOOR..=1.0).contains(&w), "{i}: {w}");
+                    seen.insert((w * 100.0) as u32);
+                } else {
+                    assert_eq!(w, 0.0);
+                }
+            }
+            assert_eq!(key_scale(&p), (9, m7), "the chord stays chosen");
+        }
+        assert!(seen.len() > 20, "not always 100%");
+        // FREE: only the notes switched on are diced; none on dices all twelve.
+        set_scale(&p, 0, 0);
+        for i in 0..12 {
+            p.data[data::WEIGHTS + i].set(if i == 3 { 0.4 } else { 0.0 });
+        }
+        dice_weights(&p, 7);
+        assert!((0..12).all(|i| (p.data[data::WEIGHTS + i].get() > 0.0) == (i == 3)));
+        for i in 0..12 {
+            p.data[data::WEIGHTS + i].set(0.0);
+        }
+        dice_weights(&p, 8);
+        assert!((0..12).all(|i| p.data[data::WEIGHTS + i].get() >= DICE_FLOOR));
+        set_scale(&p, 9, m7);
+        p.data[data::WEIGHTS + 4].set(0.7);
+        // FREE leaves the faders as drawn.
+        set_scale(&p, 5, 0);
+        assert_eq!(p.data[data::WEIGHTS + 4].get(), 0.7);
     }
 
     #[test]

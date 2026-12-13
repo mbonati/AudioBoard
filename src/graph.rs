@@ -171,6 +171,11 @@ pub struct MixerNode {
     pub returns: [[MeterState; 2]; RETURNS],
     /// Names given to the channels (empty: the source's name).
     pub names: Vec<String>,
+    /// Names given to the sends, FX returns and groups (empty: SEND A,
+    /// RET A, GROUP 1…).
+    pub bus_names: BusNames,
+    /// A channel to bring into view and flash in the MixConsole.
+    pub reveal: Option<Reveal>,
     /// The MixConsole window is open.
     pub window: bool,
     /// The MixConsole sits in the dock under the board (a tab of its own)
@@ -178,6 +183,22 @@ pub struct MixerNode {
     pub docked: bool,
     /// The Console's shape (None: the Mixer).
     pub console: Option<Console>,
+}
+
+/// A MixConsole channel being pointed out.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Reveal {
+    pub ch: usize,
+    /// When the console first showed it (UI time); None until then.
+    pub since: Option<f64>,
+}
+
+/// A Mixer's names for its sends, FX returns and groups.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct BusNames {
+    pub sends: [String; SENDS],
+    pub returns: [String; RETURNS],
+    pub groups: [String; GROUPS],
 }
 
 impl MixerNode {
@@ -1258,6 +1279,8 @@ impl Graph {
                 groups: Default::default(),
                 returns: Default::default(),
                 names: Vec::new(),
+                bus_names: BusNames::default(),
+                reveal: None,
                 window: false,
                 docked: false,
                 console,
@@ -1398,10 +1421,11 @@ impl Graph {
                 self.add_osc_with(pos, Arc::new(p), audio)
             }
             NodeKind::Mixer(m) => {
-                let (console, names) = (m.console, m.names.clone());
+                let (console, names, bus_names) = (m.console, m.names.clone(), m.bus_names.clone());
                 let copy = self.add_mixer_with(pos, Arc::new(m.params.copy()), console, audio);
                 if let Some(NodeKind::Mixer(c)) = self.node_mut(copy).map(|n| &mut n.kind) {
                     c.names = names;
+                    c.bus_names = bus_names;
                 }
                 copy
             }
@@ -1783,6 +1807,84 @@ impl Graph {
     /// Dissolves a module, keeping its nodes.
     pub fn ungroup(&mut self, id: GroupId) {
         self.groups.retain(|g| g.id != id);
+    }
+
+    /// The Mixer channel node `id` plays into, following its cables
+    /// downstream (through effects): the nearest one. None for Mixers and
+    /// Consoles, and for nodes only heard through an FX return.
+    pub fn mixer_channel_of(&self, id: NodeId) -> Option<(NodeId, usize)> {
+        if matches!(self.node(id)?.kind, NodeKind::Mixer(_)) {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::from([id]);
+        while let Some(n) = queue.pop_front() {
+            if !seen.insert(n) {
+                continue;
+            }
+            for c in self.cables.iter().filter(|c| c.from.node == n) {
+                let Some(dst) = self.node(c.to.node) else {
+                    continue;
+                };
+                match &dst.kind {
+                    NodeKind::Mixer(m) if m.console.is_none() => {
+                        if c.to.port < RETURN_PORT && c.to.port < m.params.count() {
+                            return Some((dst.id, c.to.port));
+                        }
+                    }
+                    NodeKind::Mixer(_) => {}
+                    _ => queue.push_back(dst.id),
+                }
+            }
+        }
+        None
+    }
+
+    /// The nodes cabled to `id`: the ones it feeds (`downstream`) or the
+    /// ones feeding it, by port, then from the top of the board down.
+    pub fn neighbours(&self, id: NodeId, downstream: bool) -> Vec<NodeId> {
+        let mut found: Vec<(usize, f32, NodeId)> = self
+            .cables
+            .iter()
+            .filter_map(|c| {
+                let (here, there) = if downstream { (c.from, c.to) } else { (c.to, c.from) };
+                if here.node != id || there.node == id {
+                    return None;
+                }
+                Some((here.port, self.node(there.node)?.pos.y, there.node))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut out = Vec::new();
+        for (_, _, n) in found {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    /// Opens the MixConsole of the Mixer node `id` plays into, with its
+    /// channel brought into view and flashing. False if it plays into none.
+    pub fn reveal_in_mixer(&mut self, id: NodeId) -> bool {
+        let Some((mixer, ch)) = self.mixer_channel_of(id) else {
+            return false;
+        };
+        if let Some(NodeKind::Mixer(m)) = self.node_mut(mixer).map(|n| &mut n.kind) {
+            m.window = true;
+            m.reveal = Some(Reveal { ch, since: None });
+        }
+        true
+    }
+
+    /// Gives node `id` a name of its own (its kind stays what it is).
+    pub fn rename_node(&mut self, id: NodeId, title: &str) {
+        let title = title.trim();
+        if let Some(n) = self.node_mut(id)
+            && !title.is_empty()
+        {
+            n.title = title.to_owned();
+        }
     }
 
     pub fn rename_group(&mut self, id: GroupId, title: &str) {

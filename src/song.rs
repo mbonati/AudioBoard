@@ -297,6 +297,17 @@ impl Song {
         }
     }
 
+    /// Moves scene `id` to place `to` in the list (the steps keep playing
+    /// the same scenes: they refer to them by id).
+    pub fn move_scene(&mut self, id: u32, to: usize) {
+        let Some(from) = self.scenes.iter().position(|s| s.id == id) else {
+            return;
+        };
+        let scene = self.scenes.remove(from);
+        let to = to.min(self.scenes.len());
+        self.scenes.insert(to, scene);
+    }
+
     /// Moves step `from` to index `to`.
     pub fn move_step(&mut self, from: usize, to: usize) {
         if from >= self.steps.len() {

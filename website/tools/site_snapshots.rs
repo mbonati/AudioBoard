@@ -780,6 +780,11 @@ mod site_snap {
             }
             let mut s = scene(110.0);
             let id = add(&mut s, kind, 0.0, 0.0);
+            // MIDIcer in D Dorian, diced, to show KEY, SCALE and DICE % at work.
+            if kind == ModuleKind::Midicer {
+                md::midicer::set_scale(&module_params(&s.g, id), 2, 5);
+                md::midicer::dice_weights(&module_params(&s.g, id), 3);
+            }
             // Vesper renders its sounds on a thread of its own, in real time.
             let slow = kind == ModuleKind::Vesper;
             node_shot_with(name, FRAMES, &mut s, id, |_, f| {

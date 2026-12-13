@@ -13654,6 +13654,26 @@ mod song_mode {
     }
 
     #[test]
+    fn scenes_can_be_reordered_and_the_steps_follow_them() {
+        let mut song = Song::default();
+        let [a, b, c] = [0, 1, 2].map(|_| song.add_scene(Default::default()));
+        song.add_step(c, None);
+        song.add_step(a, None);
+        let names = |s: &Song| s.scenes.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join("");
+        song.move_scene(c, 0);
+        assert_eq!(names(&song), "CAB");
+        song.move_scene(c, 99);
+        assert_eq!(names(&song), "ABC", "past the end: last");
+        song.move_scene(a, 1);
+        assert_eq!(names(&song), "BAC");
+        song.move_scene(999, 0);
+        assert_eq!(names(&song), "BAC", "an unknown scene: nothing");
+        // The steps play the same scenes as before.
+        assert_eq!(song.steps.iter().map(|s| s.scene).collect::<Vec<_>>(), [c, a]);
+        assert_eq!(song.scene(b).unwrap().name, "B");
+    }
+
+    #[test]
     fn scenes_keep_the_board_and_bring_it_back() {
         let (mut g, a, mut e) = setup();
         let (d, f, m, s) = board(&mut g, &a);
@@ -14455,6 +14475,76 @@ mod mixer_buses {
         // A real loop is still refused: OUT into one of its own channels.
         assert!(!g.connect(port(mix, 0), port(mix, 1), &a));
         assert!(g.would_loop(port(mix, 0), port(fx, 0)));
+    }
+
+    fn mixer_node(g: &Graph, id: u32) -> &crate::graph::MixerNode {
+        match &g.node(id).unwrap().kind {
+            NodeKind::Mixer(m) => m,
+            _ => panic!("not a mixer"),
+        }
+    }
+
+    /// Node instances, channels, sends, returns and groups keep the names
+    /// given to them, in the project too.
+    #[test]
+    fn names_given_to_nodes_and_mixer_strips_are_saved() {
+        let (mut g, a, _e) = setup();
+        let x = source(&mut g, &a);
+        let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+        g.rename_node(x, "  Low drone ");
+        g.rename_node(mix, "   "); // blank: kept as it was
+        let mix_title = g.node(mix).unwrap().title.clone();
+        if let Some(NodeKind::Mixer(m)) = g.node_mut(mix).map(|n| &mut n.kind) {
+            m.names = vec!["Pad".into()];
+            m.bus_names.sends[1] = "Hall".into();
+            m.bus_names.returns[1] = "Hall ret".into();
+            m.bus_names.groups[0] = "Drums".into();
+        }
+        let saved = crate::project::snapshot(&g);
+        let (mut h, b, _e2) = setup();
+        assert_eq!(crate::project::restore(&mut h, &saved, &b), 0);
+        assert_eq!(crate::project::snapshot(&h), saved);
+        let titles: Vec<_> = h.nodes.iter().map(|n| n.title.as_str()).collect();
+        assert!(titles.contains(&"Low drone"), "{titles:?}");
+        assert!(titles.contains(&mix_title.as_str()), "{titles:?}");
+        let copy = h.nodes.iter().find(|n| matches!(n.kind, NodeKind::Mixer(_))).unwrap().id;
+        let m = mixer_node(&h, copy);
+        assert_eq!(m.name(0), Some("Pad"));
+        assert_eq!(m.bus_names.sends[1], "Hall");
+        assert_eq!(m.bus_names.returns[1], "Hall ret");
+        assert_eq!(m.bus_names.groups[0], "Drums");
+        assert_eq!(m.bus_names.groups[1], "");
+    }
+
+    /// A node finds the Mixer channel it plays into, through effects; the
+    /// button opens that MixConsole at the channel.
+    #[test]
+    fn a_node_reveals_the_mixer_channel_it_plays_into() {
+        let (mut g, a, _e) = setup();
+        let x = source(&mut g, &a);
+        let fx = g.add_module(ModuleKind::Filter, pos2(0.0, 0.0), &a);
+        let lone = source(&mut g, &a);
+        let mix = g.add_mixer(pos2(0.0, 0.0), &a);
+        g.connect(port(x, 0), port(fx, 0), &a);
+        g.connect(port(fx, 0), port(mix, 2), &a);
+        assert_eq!(g.mixer_channel_of(fx), Some((mix, 2)));
+        assert_eq!(g.mixer_channel_of(x), Some((mix, 2)), "through the effect");
+        assert_eq!(g.mixer_channel_of(lone), None);
+        assert_eq!(g.mixer_channel_of(mix), None);
+        assert!(!g.reveal_in_mixer(lone));
+        assert!(g.reveal_in_mixer(x));
+        let m = mixer_node(&g, mix);
+        assert!(m.window);
+        assert_eq!(m.reveal.map(|r| r.ch), Some(2));
+        // The arrows walk the chain: source → effect → mixer, and back.
+        assert_eq!(g.neighbours(x, true), vec![fx]);
+        assert_eq!(g.neighbours(fx, true), vec![mix]);
+        assert_eq!(g.neighbours(fx, false), vec![x]);
+        assert_eq!(g.neighbours(x, false), Vec::<u32>::new());
+        // Only into an FX return: not a channel.
+        let wet = g.add_module(ModuleKind::Reverb, pos2(0.0, 0.0), &a);
+        g.connect(port(wet, 0), port(mix, RETURN_PORT), &a);
+        assert_eq!(g.mixer_channel_of(wet), None);
     }
 
     #[test]

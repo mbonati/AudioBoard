@@ -100,6 +100,9 @@ pub struct Events {
     pub toggle_window: bool,
     /// Move the MixConsole into the dock (true) or out to a window (false).
     pub dock: Option<bool>,
+    /// Show on the board the node patched into this input (a channel's or
+    /// a return's source).
+    pub show: Option<usize>,
 }
 
 /// Which destinations a routing menu offers.
@@ -115,10 +118,31 @@ enum Offer {
     Send,
 }
 
+thread_local! {
+    /// The names of the groups of the Mixer being drawn (empty: Group n),
+    /// for its routing tags and menus.
+    static GROUP_NAMES: RefCell<[String; GROUPS]> = RefCell::default();
+}
+
+/// Sets the group names the routing tags and menus show, for the Mixer
+/// about to be drawn.
+fn use_group_names(m: &MixerNode) {
+    GROUP_NAMES.with(|g| g.borrow_mut().clone_from(&m.bus_names.groups));
+}
+
+/// Group `g`'s own name, if it was given one.
+fn group_name(g: usize) -> Option<String> {
+    GROUP_NAMES.with(|n| {
+        let n = n.borrow();
+        let t = n[g].trim();
+        (!t.is_empty()).then(|| t.to_owned())
+    })
+}
+
 /// A destination's short name.
 pub fn route_label(r: u32, offer_send: bool) -> String {
     if let Some(g) = route::group(r) {
-        format!("Grp {}", g + 1)
+        group_name(g).map_or_else(|| format!("Grp {}", g + 1), |n| n.chars().take(9).collect())
     } else if let Some(pair) = route::hw(r) {
         format!("Out {}", pair_name(pair))
     } else if offer_send {
@@ -145,7 +169,13 @@ fn choices(offer: Offer) -> Vec<(u32, String)> {
         },
     )];
     if matches!(offer, Offer::Channel | Offer::Return) {
-        v.extend((0..GROUPS).map(|g| (route::GROUP + g as u32, format!("Group {}", g + 1))));
+        v.extend((0..GROUPS).map(|g| {
+            let label = match group_name(g) {
+                Some(n) => format!("Group {} · {n}", g + 1),
+                None => format!("Group {}", g + 1),
+            };
+            (route::GROUP + g as u32, label)
+        }));
     }
     let channels = device_channels();
     for (first, name) in device::pairs(channels) {
@@ -291,6 +321,7 @@ pub fn draw(
     outs: &[bool],
 ) -> Events {
     let mut events = Events::default();
+    use_group_names(m);
     let z = v.z;
     let p = v.painter;
     let params = m.params.clone();
@@ -634,6 +665,7 @@ pub fn console(ui: &mut egui::Ui, c: ConsoleView, learn: &super::learn::View) ->
     if m.names.len() < count {
         m.names.resize(count, String::new());
     }
+    use_group_names(m);
     toolbar(ui, title, accent, &params, docked, &mut events);
     ui.add_space(if docked { 4.0 } else { 8.0 });
     let hits = RefCell::new(Vec::new());
@@ -648,7 +680,9 @@ pub fn console(ui: &mut egui::Ui, c: ConsoleView, learn: &super::learn::View) ->
                 section(ui, "CHANNELS", |ui| {
                     for ch in 0..count {
                         let source = sources.get(ch).cloned().flatten();
+                        let at = ui.cursor().min;
                         channel_strip(ui, id, m, ch, source, any_solo, &hits, &mut events);
+                        reveal(ui, m, ch, Rect::from_min_size(at, vec2(STRIP_W, STRIP_H)));
                     }
                     add_strip(ui, id, count < params.channels(), accent, &mut events, count);
                 });
@@ -657,26 +691,26 @@ pub fn console(ui: &mut egui::Ui, c: ConsoleView, learn: &super::learn::View) ->
                     for s in 0..RETURNS {
                         let fed = sources.get(RETURN_PORT + s).cloned().flatten();
                         let col = if fed.is_some() { SEND_COLORS[s] } else { theme::TEXT_FAINT };
-                        let label = format!("RET {}", SEND_NAMES[s]);
+                        let hint = format!("RET {}", SEND_NAMES[s]);
                         let input = fed.map(|f| f.1);
-                        bus_strip(ui, id, &params.returns[s], &m.returns[s], &label, input, col, Offer::Return, (ParamRef::Return(s), ParamRef::ReturnPan(s)), ("ret", s), &hits, &mut events);
+                        bus_strip(ui, id, &params.returns[s], &m.returns[s], (&mut m.bus_names.returns[s], &hint), input, col, Offer::Return, (ParamRef::Return(s), ParamRef::ReturnPan(s)), ("ret", s), Some(RETURN_PORT + s), &hits, &mut events);
                     }
                 });
                 section_gap(ui);
                 section(ui, "GROUPS", |ui| {
                     for g in 0..GROUPS {
-                        let label = format!("GROUP {}", g + 1);
+                        let hint = format!("GROUP {}", g + 1);
                         let feeding = (0..count)
                             .filter(|&ch| route::group(params.route[ch].load(Relaxed)) == Some(g))
                             .count();
                         let input = (feeding > 0).then(|| format!("{feeding} ch"));
-                        bus_strip(ui, id, &params.groups[g], &m.groups[g], &label, input, GROUP_COLOR, Offer::Group, (ParamRef::Group(g), ParamRef::GroupPan(g)), ("grp", g), &hits, &mut events);
+                        bus_strip(ui, id, &params.groups[g], &m.groups[g], (&mut m.bus_names.groups[g], &hint), input, GROUP_COLOR, Offer::Group, (ParamRef::Group(g), ParamRef::GroupPan(g)), ("grp", g), None, &hits, &mut events);
                     }
                 });
                 section_gap(ui);
                 section(ui, "SENDS", |ui| {
                     for s in 0..SENDS {
-                        send_strip(ui, id, &params, &m.sends[s], s, &hits, &mut events);
+                        send_strip(ui, id, &params, &m.sends[s], &mut m.bus_names.sends[s], s, &hits, &mut events);
                     }
                 });
                 section_gap(ui);
@@ -839,17 +873,33 @@ fn io_slot(
     route_to: &std::sync::atomic::AtomicU32,
     offer: Offer,
     width: f32,
+    show: Option<usize>,
     events: &mut Events,
 ) {
     let text: String = input.unwrap_or("—").chars().take(13).collect();
-    v.text(
-        width * 0.5,
-        ROUTE_Y - 12.0,
-        Align2::CENTER_CENTER,
-        text,
-        v.font(8.5),
-        if input.is_some() { theme::TEXT_DIM } else { theme::TEXT_FAINT },
-    );
+    // A node's name: a click shows it on the board.
+    let link = input.is_some() && show.is_some();
+    let hovered = link && {
+        let resp = v
+            .ui
+            .interact(v.r(4.0, ROUTE_Y - 20.0, width - 4.0, ROUTE_Y - 4.0), key.with("show"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Show it on the board (zoom to the node)");
+        if resp.clicked() {
+            events.show = show;
+        }
+        resp.hovered()
+    };
+    let col = match (input.is_some(), hovered) {
+        (_, true) => theme::TEXT,
+        (true, false) => theme::TEXT_DIM,
+        _ => theme::TEXT_FAINT,
+    };
+    v.text(width * 0.5, ROUTE_Y - 12.0, Align2::CENTER_CENTER, text, v.font(8.5), col);
+    if hovered {
+        let y = ROUTE_Y - 6.5;
+        v.painter.line_segment([v.p(14.0, y), v.p(width - 14.0, y)], Stroke::new(1.0, theme::TEXT_DIM));
+    }
     let picked = route_tag(
         v.ui,
         v.painter,
@@ -1012,7 +1062,7 @@ fn channel_strip(
     let key = Id::unique(("mixconsole", id, ch));
     let v = strip(ui, rect, &painter, hits);
     // I/O.
-    io_slot(&v, key, source.as_ref().map(|s| s.1.as_str()), &params.route[ch], Offer::Channel, STRIP_W, events);
+    io_slot(&v, key, source.as_ref().map(|s| s.1.as_str()), &params.route[ch], Offer::Channel, STRIP_W, Some(ch), events);
     // Sends.
     v.text(8.0, SENDS_Y - 8.0, Align2::LEFT_CENTER, "SENDS", v.font(7.5), theme::TEXT_FAINT);
     for s in 0..SENDS {
@@ -1081,12 +1131,13 @@ fn bus_strip(
     id: NodeId,
     s: &BusStrip,
     meters: &[MeterState; 2],
-    label: &str,
+    (name, hint): (&mut String, &str),
     input: Option<String>,
     col: Color32,
     offer: Offer,
     (level_ref, pan_ref): (ParamRef, ParamRef),
     key: (&str, usize),
+    show: Option<usize>,
     hits: &RefCell<Vec<super::nodes::KnobHit>>,
     events: &mut Events,
 ) {
@@ -1095,7 +1146,7 @@ fn bus_strip(
     strip_bg(&painter, rect, col);
     let v = strip(ui, rect, &painter, hits);
     let key = Id::unique(("mixconsole", id, key));
-    io_slot(&v, key, input.as_deref(), &s.route, offer, STRIP_W, events);
+    io_slot(&v, key, input.as_deref(), &s.route, offer, STRIP_W, show, events);
     let pan = pan_knob(&v, key, &s.pan, col, STRIP_W);
     v.hit(pan.rect, pan_ref);
     let muted = s.mute.load(Relaxed);
@@ -1104,8 +1155,46 @@ fn bus_strip(
     }
     let fr = fader_section(&v, key, &s.fader, (&meters[0], &meters[1]), col, !muted, STRIP_W);
     v.hit(fr.rect, level_ref);
-    plate(&v, col, STRIP_W);
-    v.text(STRIP_W * 0.5, PLATE_Y + 21.0, Align2::CENTER_CENTER, label, theme::strong(10.0), theme::TEXT);
+    let plate = plate(&v, col, STRIP_W);
+    name_field(ui, plate, name, hint);
+}
+
+/// A strip's name on its plate: click to type one; empty shows `hint`
+/// (its usual name).
+fn name_field(ui: &mut egui::Ui, plate: Rect, name: &mut String, hint: &str) {
+    ui.put(
+        Rect::from_min_max(plate.min + vec2(4.0, 12.0), plate.max - vec2(4.0, 3.0)),
+        egui::TextEdit::singleline(name)
+            .hint_text(egui::RichText::new(hint).color(theme::TEXT))
+            .frame(egui::Frame::NONE)
+            .align(Align2::CENTER_CENTER)
+            .font(theme::strong(10.0))
+            .text_color(theme::TEXT),
+    )
+    .on_hover_text("Click to name it");
+}
+
+/// Brings channel `ch`'s strip (at `rect`) into view and flashes it, if a
+/// node asked for it (its MixConsole button).
+fn reveal(ui: &mut egui::Ui, m: &mut MixerNode, ch: usize, rect: Rect) {
+    let Some(r) = m.reveal.as_mut().filter(|r| r.ch == ch) else {
+        return;
+    };
+    const FLASH: f64 = 1.8;
+    let now = ui.input(|i| i.time);
+    let since = *r.since.get_or_insert_with(|| {
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        now
+    });
+    let t = now - since;
+    if t > FLASH {
+        m.reveal = None;
+        return;
+    }
+    let a = ((0.5 + 0.5 * (t * 9.0).cos()) * (1.0 - t / FLASH)) as f32;
+    ui.painter().rect_filled(rect, 4.0, theme::ACCENT.gamma_multiply(0.18 * a));
+    ui.painter().rect_stroke(rect, 4.0, Stroke::new(2.5, theme::ACCENT.gamma_multiply(a)), egui::StrokeKind::Inside);
+    ui.ctx().request_repaint();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1114,6 +1203,7 @@ fn send_strip(
     id: NodeId,
     params: &MixerParams,
     meters: &[MeterState; 2],
+    name: &mut String,
     s: usize,
     hits: &RefCell<Vec<super::nodes::KnobHit>>,
     events: &mut Events,
@@ -1125,11 +1215,11 @@ fn send_strip(
     let v = strip(ui, rect, &painter, hits);
     let key = Id::unique(("mixconsole-send", id, s));
     let port = format!("port {}", SEND_NAMES[s]);
-    io_slot(&v, key, Some(&port), &params.send_route[s], Offer::Send, STRIP_W, events);
+    io_slot(&v, key, Some(&port), &params.send_route[s], Offer::Send, STRIP_W, None, events);
     let fr = fader_section(&v, key, params.send_master(s), (&meters[0], &meters[1]), col, true, STRIP_W);
     v.hit(fr.rect, send_master_ref(s));
-    plate(&v, col, STRIP_W);
-    v.text(STRIP_W * 0.5, PLATE_Y + 21.0, Align2::CENTER_CENTER, format!("SEND {}", SEND_NAMES[s]), theme::strong(10.0), theme::TEXT);
+    let plate = plate(&v, col, STRIP_W);
+    name_field(ui, plate, name, &format!("SEND {}", SEND_NAMES[s]));
 }
 
 fn master_strip(

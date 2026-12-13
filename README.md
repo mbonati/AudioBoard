@@ -628,8 +628,10 @@ colour.
   tempo to the selected track's, **ALIGN** moves the track so its first beat falls on bar 1.
 - **Scene slices.** The strip under the ruler ties parts of the timeline to the song's scenes (see Song Mode):
   drag on it to cut a **slice** (up to 16; it goes to the first scene without one, in that scene's colour),
-  drag its edges or body to change it, right-click it to pick its scene, put the cycle on it or delete it. A
-  scene plays one slice. Whenever the song recalls a scene (a step coming in, or a scene's pad clicked), its
+  drag its edges or body to change it. The **▾** after its scene's name (or a right-click) moves it to another
+  scene, to none, puts the cycle on it or deletes it; **×** (shown under the pointer) or **Del** deletes it, and
+  a right-click on the empty strip deletes them all. A scene plays one slice: moving a slice to a scene that
+  has one swaps the two. Whenever the song recalls a scene (a step coming in, or a scene's pad clicked), its
   slice plays from its start on that very beat, cycling for as long as the scene lasts; a scene without a slice
   is silent (unless the node has no slices at all, then it plays as set). Click a slice to recall its scene.
   The header shows the scene followed; **FREE** lets go of it, back to the timeline (so does switching the song
@@ -1124,6 +1126,15 @@ your settings, so it is played like an instrument.
 - *Melody*: **LOW** and **HIGH** set the note range; the display has a probability fader for each semitone
   (click or drag; at the bottom it is off). Each note in the range plays as often as its semitone's fader
   says; a fader lights while its note plays.
+- **KEY** and **SCALE** draw the faders from a scale or a chord in a key: the scale's notes fully up, the
+  others off. Scales: major, minor, harmonic and melodic minor, the modes (Dorian, Phrygian, Lydian,
+  Mixolydian, Locrian), major and minor pentatonic, blues, whole tone. Chords: major, minor, dim, aug, sus2,
+  sus4, maj7, 7, m7, m7♭5, dim7, add9, m9. The display shows it ("D dorian", "Am7"). Lower a fader to make a
+  note of the scale rarer; switching a note on outside it, or one of its notes off, turns SCALE back to
+  **FREE** (the faders as drawn). The board's KEY still transposes what it plays.
+- **DICE %** gives each note of the scale or chord a random probability (10–100%), so some come up more
+  often than others; click again for new ones. The scale stays chosen and the notes outside it stay off. In
+  FREE it dices the notes switched on (all twelve if none is).
 - **DICE R / DICE M** keep a set of random values for the rhythm / melody, so the pattern repeats; click
   again for new values. **LIVE R / LIVE M** draw new values all the time (no repeats); DICE brings the kept
   values back. With separate sections, the rhythm can repeat while the melody keeps changing, or vice versa.
@@ -1492,7 +1503,9 @@ compact card on the canvas. **MIXCONSOLE** opens it in a window of its own, with
 - pan, M and S;
 - a long fader on a dB scale, with stereo meters and clip lights;
 - the level and peak readouts;
-- a coloured name plate: click a channel's name to type a new one.
+- a coloured name plate: click it to type a name, on channels, FX returns, groups and sends alike (empty
+  shows the usual one: the source, RET A, GROUP 1, SEND A). A group's name also shows in the routing tags
+  and menus ("Group 1 · Drums").
 
 Every control there behaves as it does on the card: drag it, double-click to reset, and MIDI learn works in
 the window too. The mixer's settings, names included, are saved with the project.
@@ -1713,7 +1726,7 @@ Gain staging follows a DAW's:
 |--------|---------|
 | Switch between the node view and the track view | V, or the two buttons right of the project name (see Track view) |
 | Show / hide the song (scenes and steps) | S, or the SONG chip in the toolbar (see Song Mode) |
-| Play a step of the song next | 1–9, or ← / → for the step before or after (see Song Mode) |
+| Play a step of the song next | 1–9, or ← / → for the step before or after (see Song Mode); with one node selected on the board, the arrows walk the patch instead |
 | Add a node or a library module | drag it from the palette onto the canvas (or click it), or right-click the canvas |
 | Connect | drag from a port to the opposite kind (output → input or vice versa) |
 | Reconnect / unplug a cable | drag it away from the input it is plugged into |
@@ -1725,6 +1738,8 @@ Gain staging follows a DAW's:
 | Move / delete / duplicate the selection | drag a selected node / Del / Cmd+D (inner cables are copied) |
 | Delete a node | the × in its header, Del, or right-click → Delete: AudioBoard asks first (Enter deletes, Esc cancels), since deleting can't be undone |
 | Make a module from the selection | **Make module** on the selection bar, Cmd+G, or right-click → Make module |
+| Walk the patch | with one node selected, → zooms onto the node it feeds, ← onto the one feeding it (by port, then top to bottom); Z goes back |
+| Rename a node | Enter or F2 with the node selected, or right-click → Rename…: the name of this instance ("Hall" for a Reverb); its kind stays the same, and the name is saved |
 | Rename a module | Enter or F2 with the module selected, or right-click → Rename… (Enter confirms, Esc cancels) |
 | Dissolve a module | Cmd+Shift+G, the × in the module's header, or right-click → Ungroup |
 | Collapse / expand a node or a module | arrow in the header, double-click the title, the C key, or right-click → Collapse |
@@ -1742,6 +1757,8 @@ Gain staging follows a DAW's:
 | Record / stop recording | REC in the toolbar, or R; stopping opens the export (see Recording and export) |
 | Tempo | drag the BPM field, click it to type, TAP or T to tap it |
 | Bind a MIDI controller to a control | **MIDI LEARN** in the toolbar, click the control, move the controller; ⌫ removes, Esc ends (see MIDI learn) |
+| Find a channel's node | in the MixConsole, click the source's name above a channel's (or FX return's) routing slot: the board switches to the node view, zooms onto that node and selects it |
+| Find a node's channel | the fader button in the header of a node that plays into a Mixer (or right-click → Show in MixConsole): opens that MixConsole, brings the channel into view and flashes it |
 | Open a Mixer's MixConsole | **MIXCONSOLE** on the Mixer; **Dock** / **Undock** in its toolbar moves it under the board (a tab per Mixer) or to a window |
 | Show / hide the oscilloscope and spectrum | panel button in the toolbar |
 
@@ -1894,7 +1911,9 @@ of stems follows the song, Intro, Verse, Chorus…, each part landing on its ste
   **SAVE** keeps those changes in it (they are not kept by themselves: recalling another scene, or the song
   moving on, sets the board to that one).
 - Right-click a pad to recall it, keep the board in it, add it to the song, rename it (or double-click it),
-  duplicate it, give it a colour, or delete it (with the steps that play it).
+  duplicate it, move it earlier or later, give it a colour, or delete it (with the steps that play it).
+- Drag a pad among the others to reorder the scenes (a line shows where it goes); the steps keep playing the
+  same scenes.
 - **NODES ▾** in the dock's header lists the nodes: untick one and the scenes leave it alone, to play it by
   hand (the master fader, a filter you ride); tick or untick **KEY** to choose which nodes follow the key.
 
@@ -2497,6 +2516,11 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
 - **MixConsole.** DAW-style strips: dB-scaled faders, stereo meters with clip lights, level and peak
   readouts, coloured name plates. It opens in a window of its own, or docks under the board, in the node
   view and the track view, with a tab for each docked Mixer.
+- **Names everywhere.** Channels, FX returns, groups and sends take a name typed on their plate, saved in the
+  project; group names show in the routing tags and menus.
+- **Show in MixConsole.** A node that plays into a Mixer (directly or through effects) has a fader button in its
+  header: it opens that MixConsole at its channel, which flashes. The other way, a click on the source's name
+  at the top of a strip zooms the board onto that node.
 - **Faster to read.** The canvas card was redrawn: channel rows with pan, the four send knobs, fader, meter
   and route tag, then an FX section and the master row.
 
@@ -2507,7 +2531,24 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
 - **Metronome**, a new source node. It follows the transport, accents the first beat, and plays 1–4
   subdivisions in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own
   outputs for the headphones.
+- **MIDIcer in a key.** KEY and SCALE draw its melody from a scale (major, minor, the modes, pentatonics,
+  blues, whole tone) or a chord (triads, sevenths, sus, add9, m9) in any key; DICE % gives its notes random
+  probabilities, so not every note is equally likely.
 - **MIDI learn** on every knob, fader and button, from the toolbar's MIDI LEARN button, saved in the project.
+
+**Board**
+
+- **Rename nodes.** Any node on the board can get a name of its own (Enter, F2 or right-click → Rename…):
+  the instance is renamed, its kind stays the same.
+- **Walk the patch.** With one node selected, → zooms onto the node it feeds and ← onto the one feeding
+  it.
+
+**Song and scenes**
+
+- **Reorder the scenes.** In the Song dock, drag a scene's pad among the others (or right-click → Move
+  earlier / later); the steps keep playing the same scenes.
+- **Stems slices, easier to change.** A slice's ▾ moves it to another scene (two slices swap scenes), × or
+  Del deletes it, and the strip's menu deletes them all.
 
 **Performance**
 

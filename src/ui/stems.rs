@@ -1309,9 +1309,79 @@ impl Panel<'_, '_> {
         }
         let menu = view.menu;
         egui::Popup::context_menu(&resp).show(|ui| self.slice_menu(ui, menu));
+        // Del (or Backspace) deletes the slice under the pointer.
+        if let Some(q) = resp.hover_pos()
+            && let Some((k, ..)) = hit(q)
+            && view.drag.is_none()
+            && v.ui.memory(|m| m.focused().is_none())
+            && v.ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+            })
+        {
+            st::remove_slice(p, k);
+        }
+        // The pointer over the strip (also over the chips on top of it).
+        let hovered = v
+            .ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|&q| resp.contains_pointer() && rect.contains(q));
         resp.on_hover_text(
-            "Scene slices: drag to cut one, drag its edges or body to change it · click a slice to recall its scene · right-click: its scene, cycle, delete",
+            "Scene slices: drag to cut one, drag its edges or body to change it · click a slice to recall its scene · its ▾ (or right-click): its scene, cycle, delete · × or Del deletes it",
         );
+
+        // On each slice: its scene's ▾ (move it to another scene) and, under
+        // the pointer, × (delete it). Clicks only: drags go on to the strip.
+        let font = theme::font(7.0 * z);
+        if font.size < audioboard_ui::view::MIN_TEXT {
+            return;
+        }
+        for &(k, s) in &list {
+            let r = Rect::from_x_y_ranges(self.x_of(s.start)..=self.x_of(s.end), rect.y_range())
+                .shrink2(vec2(0.5 * z, 1.5 * z))
+                .intersect(rect);
+            if r.width() < 30.0 * z {
+                continue;
+            }
+            let under = hovered.is_some_and(|q| r.contains(q));
+            let close = Rect::from_center_size(
+                pos2(r.right() - 6.0 * z, r.center().y),
+                vec2(10.0 * z, r.height()),
+            );
+            if under {
+                let x = v.ui.interact(close, self.uid(("slice-x", k)), Sense::click());
+                let ink = if x.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+                let c = close.center();
+                let d = 2.5 * z;
+                for (a, b) in [(vec2(-d, -d), vec2(d, d)), (vec2(-d, d), vec2(d, -d))] {
+                    paint.line_segment([c + a, c + b], Stroke::new(1.2 * z, ink));
+                }
+                if x.on_hover_text("Delete the slice (Del)").clicked() {
+                    st::remove_slice(p, k);
+                    continue;
+                }
+            }
+            // The ▾ after the scene's name opens the slice's menu.
+            let name = self.scenes.get(s.scene).map_or("no scene", |i| i.name.as_str());
+            let w = v.ui.fonts_mut(|f| {
+                f.layout_no_wrap(name.to_owned(), font.clone(), theme::TEXT).size().x
+            });
+            let x0 = (r.left() + 4.0 * z + w + 2.0 * z).min(r.right() - 22.0 * z);
+            let chip = Rect::from_x_y_ranges(r.left()..=x0 + 9.0 * z, r.y_range());
+            let on = p.viz[viz::SLICE].get() as i64 == k as i64 + 1;
+            paint.text(
+                pos2(x0, r.center().y),
+                Align2::LEFT_CENTER,
+                "▾",
+                font.clone(),
+                if on { theme::INSET } else { theme::TEXT_DIM },
+            );
+            let pick = v.ui.interact(chip, self.uid(("slice-scene", k)), Sense::click());
+            egui::Popup::menu(&pick)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.slice_menu(ui, Some(k)));
+            pick.on_hover_text("Its scene: move it to another scene, cycle on it, delete it");
+        }
     }
 
     fn slice_menu(&self, ui: &mut egui::Ui, k: Option<usize>) {
@@ -1342,6 +1412,10 @@ impl Panel<'_, '_> {
                 st::request(p, ask::FREE, 0.0);
                 ui.close();
             }
+            if st::slices(p).next().is_some() && menu_item(ui, "Delete all slices", "") {
+                st::clear_slices(p);
+                ui.close();
+            }
             return;
         };
         ui.label(
@@ -1358,13 +1432,16 @@ impl Panel<'_, '_> {
         }
         for info in &self.scenes.list {
             let mark = if s.scene == info.id { "now" } else { "" };
+            // A scene that has a slice already swaps it with this one.
+            let other = st::slice_for(p, info.id).filter(|&(j, _)| j != k);
+            let mark = if mark.is_empty() && other.is_some() { "swap" } else { mark };
             if menu_item(ui, &format!("Plays in {}", info.name), mark) {
-                st::assign(p, k, info.id);
+                st::reassign(p, k, info.id);
                 ui.close();
             }
         }
         if s.scene != 0 && menu_item(ui, "No scene", "") {
-            st::assign(p, k, 0);
+            st::reassign(p, k, 0);
             ui.close();
         }
         ui.separator();
@@ -1374,7 +1451,7 @@ impl Panel<'_, '_> {
             p.data[data::LOOP].set(1.0);
             ui.close();
         }
-        if menu_item(ui, "Delete the slice", "") {
+        if menu_item(ui, "Delete the slice", "Del") {
             st::remove_slice(p, k);
             ui.close();
         }
@@ -2085,7 +2162,7 @@ impl Panel<'_, '_> {
                     X1,
                     y,
                     Align2::RIGHT_CENTER,
-                    "ruler: drag the top to draw the cycle, below to move the playhead · scene strip: drag to cut a slice, right-click to pick its scene · files are read from where they are",
+                    "ruler: drag the top to draw the cycle, below to move the playhead · scene strip: drag to cut a slice, its ▾ to move it to another scene, × or Del to delete it · files are read from where they are",
                     v.font(6.5),
                     theme::TEXT_FAINT,
                 );
