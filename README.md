@@ -44,6 +44,14 @@ On launch an ambient demo patch opens, stopped: press **Start** in the toolbar (
 cutoff is slowly moved by a **Random**; the filter feeds a **Reverb** with a touch of shimmer and, an octave
 up, a **Granular** cloud that ends in a tape **Delay**. Everything flows into the **Mixer**.
 
+For the whole range, open the **Showcase** demo (File menu → **Open Demo** → Showcase) and press Start: a
+piece of just over three minutes, in seven scenes and 27 nodes. Its stems were played by AudioBoard's own
+instruments, and live nodes play over them: Drone, Stormo, Sibyl, Quartz, Aether, Vesper, Automa, Orrery, MIDIcer, Colloid,
+Frakture and more, through a mixer with groups and FX returns. Halfway through, its song moves to E minor.
+**Pulse Code** is the other side: minimal, almost techno, clicks and sine blips in the manner of Alva Noto,
+played live by Nullpunkt, Fjord's sequencer, Orrery and the rest, with no audio files (see
+[demos/README.md](demos/README.md)).
+
 Every cable is stereo; mono sources write the same signal to both channels.
 
 ## Nodes
@@ -2044,6 +2052,12 @@ cables and modules, the view in use and the track view's layout (written only on
 used), the song (only once used), the board's stickers and background (images inside, base64) and Splitter's samples (16-bit
 PCM inside, base64); parameters are saved by
 name, built-in modules by name and plugin nodes by their stable id. The demo patch always opens on launch.
+Audio files a project plays (Stems' tracks) are kept by their path; those in the project's folder or below
+are kept relative to it, so the folder can be moved or shared as a whole.
+
+**Demos.** The File menu's **Open Demo** lists the projects shipped with AudioBoard (the `demos` folder,
+inside the app on macOS and beside the executable elsewhere). A demo opens unsaved, under its name; Save
+as… keeps a copy of your own.
 
 **Module library.** Right-click a module's header → **Save to library** saves it under its name (if it
 already exists, it asks whether to replace it). Saved modules appear in the **Library** section of the
@@ -2207,6 +2221,11 @@ crates/
 │                          Shared), buffer (BLOCK, Buf, MidiBuf, ProcessCtx), param (ParamSpec, Taper, Unit,
 │                          AtomicF32, formatting), dsp, fastmath, abi (the C ABI, export_nodes!)
 └── audioboard-ui/src/     the UI Kit: theme, view (NodeView), widgets, controls, card, display, panel
+demos/
+├── Showcase/              the Showcase demo: the project and its stems (shipped with the app)
+├── Pulse Code/            the Pulse Code demo (live only, no audio files)
+└── tools/                 their generators, run as ignored tests: showcase.rs (score, stems, board, song),
+                           pulse_code.rs (board, patterns, scenes, song)
 plugins/
 ├── README.md              writing, building, testing and distributing a node plugin, step by step
 └── example-nodes/         an example plugin library (cdylib): glass, haze, pulse
@@ -2466,6 +2485,14 @@ and saving and restoring that patch is a test of its own, not run by default:
 cargo test example_plugin_builds_loads_and_plays -- --ignored
 ```
 
+The demos are made by ignored tests (Showcase: its stems, then its board and song; Pulse Code:
+`make_pulse_code`), see
+[demos/README.md](demos/README.md):
+
+```bash
+cargo test --release --bin audioboard make_showcase -- --ignored --nocapture --exact tests::showcase::make_showcase
+```
+
 Loading and playing real Audio Units (Apple's, always installed, and a few others found on the Mac) is a
 test of its own, not run by default:
 
@@ -2549,6 +2576,19 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
   earlier / later); the steps keep playing the same scenes.
 - **Stems slices, easier to change.** A slice's ▾ moves it to another scene (two slices swap scenes), × or
   Del deletes it, and the strip's menu deletes them all.
+
+**Demos**
+
+- **Two demos** shipped with the app (File → **Open Demo**).
+- **Showcase**: a piece in seven scenes, from
+  D minor to E minor and home again. Three Stems nodes play stems recorded by AudioBoard's own instruments,
+  under Drone, Stormo, Sibyl, Quartz, Aether, Vesper, Automa, Orrery, MIDIcer and Colloid, through groups,
+  four FX returns, tape and EQ.
+- **Pulse Code**: minimal and almost techno, clicks, sine blips and sub pulses in the manner of Alva Noto. It is
+  played live by Nullpunkt, Fjord's sequencer, Orrery → Pops 66, pure sines on Quartz, Stormo and Aether, with
+  scenes that change the patterns as well as the mix.
+- **Projects keep their audio beside them.** Stems' files in the project's folder are saved by a relative
+  path, so a project folder can be moved or shared whole.
 
 **Performance**
 

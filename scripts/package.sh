@@ -28,6 +28,15 @@ first() {
     exit 1
 }
 
+# The demo projects with their audio and notes; not the tools that made them.
+copy_demos() {
+    mkdir -p "$1"
+    cp demos/README.md "$1/"
+    for d in demos/*/; do
+        [ "$(basename "$d")" = tools ] || cp -R "${d%/}" "$1/"
+    done
+}
+
 case "$platform" in
     macos)
         arm=target/aarch64-apple-darwin/dist/audioboard
@@ -48,6 +57,8 @@ case "$platform" in
         fi
         sed "s/@VERSION@/$version/g" scripts/macos/Info.plist >"$app/Contents/Info.plist"
         cp scripts/macos/AudioBoard.icns "$app/Contents/Resources/"
+        # The demo projects and their audio (File → Open Demo).
+        copy_demos "$app/Contents/Resources/demos"
         # Ad-hoc signature: no Developer ID, but a sealed bundle that Apple
         # Silicon runs (see README, "Releases", for the first launch).
         codesign --force --deep --sign - "$app"
@@ -63,6 +74,7 @@ case "$platform" in
         mkdir -p "$stage/$name"
         cp "$bin" "$stage/$name/audioboard"
         cp README.md "$stage/$name/"
+        copy_demos "$stage/$name/demos"
         file="$out/$name.tar.gz"
         tar -C "$stage" -czf "$file" "$name"
         ;;
@@ -72,6 +84,7 @@ case "$platform" in
         mkdir -p "$stage/$name"
         cp "$bin" "$stage/$name/audioboard.exe"
         cp README.md "$stage/$name/"
+        copy_demos "$stage/$name/demos"
         file="$out/$name.zip"
         rm -f "$file"
         if command -v 7z >/dev/null; then

@@ -14681,3 +14681,7 @@ mod mixer_buses {
         assert!(g.midi_map.is_empty());
     }
 }
+
+// The Showcase demo's generator (ignored tests, run by hand).
+include!("../demos/tools/showcase.rs");
+include!("../demos/tools/pulse_code.rs");

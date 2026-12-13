@@ -52,3 +52,7 @@ vst3-host = { path = "vendor/vst3-host" }
 inherits = "release"
 lto = "thin"
 codegen-units = 1
+
+# Encodes the demos' stems (demos/tools/showcase.rs); not part of the app.
+[dev-dependencies]
+mp3lame-encoder = "0.3"

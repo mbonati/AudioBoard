@@ -87,6 +87,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
 /// The open project: where it lives and what was last saved.
 struct Document {
     path: Option<PathBuf>,
+    /// The name of a project without a file of its own (a demo).
+    title: Option<String>,
     saved: Project,
     dirty: bool,
     checked_at: f64,
@@ -96,6 +98,7 @@ impl Document {
     fn new(path: Option<PathBuf>, saved: Project) -> Self {
         Self {
             path,
+            title: None,
             saved,
             dirty: false,
             checked_at: 0.0,
@@ -106,7 +109,9 @@ impl Document {
         self.path
             .as_ref()
             .and_then(|p| p.file_stem())
-            .map_or("Untitled".to_owned(), |s| s.to_string_lossy().into_owned())
+            .map(|s| s.to_string_lossy().into_owned())
+            .or_else(|| self.title.clone())
+            .unwrap_or_else(|| "Untitled".to_owned())
     }
 }
 
@@ -123,6 +128,8 @@ enum FileCommand {
     /// A project from Open Recent.
     OpenRecent(PathBuf),
     ClearRecent,
+    /// A demo shipped with AudioBoard, opened as a new project.
+    OpenDemo(PathBuf),
     Save,
     SaveAs,
 }
@@ -189,6 +196,8 @@ pub struct AudioBoardApp {
     limiting: (f32, f64),
     /// Cores, CPU and memory, for the status bar and its popover.
     resources: super::resources::Resources,
+    /// The demo projects shipped with the app.
+    demos: Vec<(String, PathBuf)>,
     /// The figures came back from their window: the popover opens.
     reopen_stats: bool,
     /// Recording the board, and exporting the take.
@@ -522,6 +531,7 @@ impl AudioBoardApp {
             overloads: (0, f64::NEG_INFINITY),
             limiting: (0.0, f64::NEG_INFINITY),
             resources: Default::default(),
+            demos: project::demos(),
             reopen_stats: false,
             #[cfg(target_os = "macos")]
             window,
@@ -872,6 +882,29 @@ impl AudioBoardApp {
         }
     }
 
+    /// A demo: its project, opened without its file, so that saving asks
+    /// where (the demos stay as shipped). Its audio files are read from the
+    /// demo's folder.
+    fn open_demo(&mut self, path: PathBuf, now: f64) {
+        let name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        match project::load_project(&path) {
+            Ok(p) => {
+                project::restore(&mut self.graph, &p, &self.audio);
+                self.editor.reset();
+                self.tracks.reset();
+                self.reset_song();
+                self.doc = Document::new(None, project::snapshot(&self.graph));
+                self.doc.title = Some(name.clone());
+                self.notify(now, format!("Opened the demo {name}: Start (Space) plays its song"), false);
+            }
+            Err(e) => self.notify(now, format!("Could not open the demo {name}: {e}"), true),
+        }
+    }
+
     /// Puts a project opened or saved at the top of Open Recent.
     fn remember_recent(&mut self, path: &std::path::Path) {
         recent::remember(&mut self.settings.recent, path);
@@ -927,6 +960,11 @@ impl AudioBoardApp {
             FileCommand::New => self.new_project(now),
             FileCommand::Open => self.open_project(now),
             FileCommand::OpenRecent(path) => self.open_recent(path, now),
+            FileCommand::OpenDemo(path) => {
+                if self.confirm_discard(now) {
+                    self.open_demo(path, now);
+                }
+            }
             FileCommand::ClearRecent => {
                 self.settings.recent.clear();
                 save_settings(&self.settings);
@@ -1229,8 +1267,9 @@ impl AudioBoardApp {
             ui.add_space(4.0);
             let doc = doc_button(ui, &self.doc.name(), self.doc.dirty);
             let recent = &self.settings.recent;
+            let demos = &self.demos;
             if let Some(cmd) = egui::Popup::menu(&doc)
-                .show(|ui| file_menu(ui, recent))
+                .show(|ui| file_menu(ui, recent, demos))
                 .and_then(|r| r.inner)
             {
                 self.run_file_command(cmd, now);
@@ -2293,7 +2332,7 @@ fn doc_button(ui: &mut Ui, name: &str, dirty: bool) -> Response {
         })
 }
 
-fn file_menu(ui: &mut Ui, recent: &[PathBuf]) -> Option<FileCommand> {
+fn file_menu(ui: &mut Ui, recent: &[PathBuf], demos: &[(String, PathBuf)]) -> Option<FileCommand> {
     let item = |ui: &mut Ui, label: &str, hint: &str, cmd: FileCommand| {
         menu_item(ui, label, hint).then(|| {
             ui.close();
@@ -2311,6 +2350,14 @@ fn file_menu(ui: &mut Ui, recent: &[PathBuf]) -> Option<FileCommand> {
         Some(recent::RecentPick::Clear) => Some(FileCommand::ClearRecent),
         None => None,
     });
+    if !demos.is_empty() {
+        let submenu = ui.menu_button(RichText::new("Open Demo").color(theme::TEXT).size(12.5), |ui| {
+            demos
+                .iter()
+                .find_map(|(name, path)| item(ui, name, "", FileCommand::OpenDemo(path.clone())))
+        });
+        picked = picked.or(submenu.inner.flatten());
+    }
     ui.separator();
     picked = picked.or(item(ui, "Save", "Cmd+S", FileCommand::Save));
     picked.or(item(ui, "Save as…", "Shift+Cmd+S", FileCommand::SaveAs))
