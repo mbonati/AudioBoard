@@ -628,8 +628,10 @@ colour.
   tempo to the selected track's, **ALIGN** moves the track so its first beat falls on bar 1.
 - **Scene slices.** The strip under the ruler ties parts of the timeline to the song's scenes (see Song Mode):
   drag on it to cut a **slice** (up to 16; it goes to the first scene without one, in that scene's colour),
-  drag its edges or body to change it, right-click it to pick its scene, put the cycle on it or delete it. A
-  scene plays one slice. Whenever the song recalls a scene (a step coming in, or a scene's pad clicked), its
+  drag its edges or body to change it. The **▾** after its scene's name (or a right-click) moves it to another
+  scene, to none, puts the cycle on it or deletes it; **×** (shown under the pointer) or **Del** deletes it, and
+  a right-click on the empty strip deletes them all. A scene plays one slice: moving a slice to a scene that
+  has one swaps the two. Whenever the song recalls a scene (a step coming in, or a scene's pad clicked), its
   slice plays from its start on that very beat, cycling for as long as the scene lasts; a scene without a slice
   is silent (unless the node has no slices at all, then it plays as set). Click a slice to recall its scene.
   The header shows the scene followed; **FREE** lets go of it, back to the timeline (so does switching the song
@@ -1124,6 +1126,15 @@ your settings, so it is played like an instrument.
 - *Melody*: **LOW** and **HIGH** set the note range; the display has a probability fader for each semitone
   (click or drag; at the bottom it is off). Each note in the range plays as often as its semitone's fader
   says; a fader lights while its note plays.
+- **KEY** and **SCALE** draw the faders from a scale or a chord in a key: the scale's notes fully up, the
+  others off. Scales: major, minor, harmonic and melodic minor, the modes (Dorian, Phrygian, Lydian,
+  Mixolydian, Locrian), major and minor pentatonic, blues, whole tone. Chords: major, minor, dim, aug, sus2,
+  sus4, maj7, 7, m7, m7♭5, dim7, add9, m9. The display shows it ("D dorian", "Am7"). Lower a fader to make a
+  note of the scale rarer; switching a note on outside it, or one of its notes off, turns SCALE back to
+  **FREE** (the faders as drawn). The board's KEY still transposes what it plays.
+- **DICE %** gives each note of the scale or chord a random probability (10–100%), so some come up more
+  often than others; click again for new ones. The scale stays chosen and the notes outside it stay off. In
+  FREE it dices the notes switched on (all twelve if none is).
 - **DICE R / DICE M** keep a set of random values for the rhythm / melody, so the pattern repeats; click
   again for new values. **LIVE R / LIVE M** draw new values all the time (no repeats); DICE brings the kept
   values back. With separate sections, the rhythm can repeat while the melody keeps changing, or vice versa.
@@ -1900,7 +1911,9 @@ of stems follows the song, Intro, Verse, Chorus…, each part landing on its ste
   **SAVE** keeps those changes in it (they are not kept by themselves: recalling another scene, or the song
   moving on, sets the board to that one).
 - Right-click a pad to recall it, keep the board in it, add it to the song, rename it (or double-click it),
-  duplicate it, give it a colour, or delete it (with the steps that play it).
+  duplicate it, move it earlier or later, give it a colour, or delete it (with the steps that play it).
+- Drag a pad among the others to reorder the scenes (a line shows where it goes); the steps keep playing the
+  same scenes.
 - **NODES ▾** in the dock's header lists the nodes: untick one and the scenes leave it alone, to play it by
   hand (the master fader, a filter you ride); tick or untick **KEY** to choose which nodes follow the key.
 
@@ -2518,11 +2531,24 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
 - **Metronome**, a new source node. It follows the transport, accents the first beat, and plays 1–4
   subdivisions in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own
   outputs for the headphones.
+- **MIDIcer in a key.** KEY and SCALE draw its melody from a scale (major, minor, the modes, pentatonics,
+  blues, whole tone) or a chord (triads, sevenths, sus, add9, m9) in any key; DICE % gives its notes random
+  probabilities, so not every note is equally likely.
 - **MIDI learn** on every knob, fader and button, from the toolbar's MIDI LEARN button, saved in the project.
+
+**Board**
+
 - **Rename nodes.** Any node on the board can get a name of its own (Enter, F2 or right-click → Rename…):
   the instance is renamed, its kind stays the same.
 - **Walk the patch.** With one node selected, → zooms onto the node it feeds and ← onto the one feeding
   it.
+
+**Song and scenes**
+
+- **Reorder the scenes.** In the Song dock, drag a scene's pad among the others (or right-click → Move
+  earlier / later); the steps keep playing the same scenes.
+- **Stems slices, easier to change.** A slice's ▾ moves it to another scene (two slices swap scenes), × or
+  Del deletes it, and the strip's menu deletes them all.
 
 **Performance**
 

@@ -291,7 +291,7 @@
           <tr><td>SLICES</td><td>a part of the timeline per song scene · FREE</td></tr></table>
         <ul>
           <li><b>Cycle.</b> Draw the region on the ruler's upper half; loops and every jump of the playhead are crossfaded, so nothing clicks.</li>
-          <li><b>Scene slices.</b> Drag on the strip under the ruler to cut a slice; right-click it to give it a scene. When the song recalls a scene, by a step or by its pad, the scene's slice plays from its start on that beat and cycles while the scene lasts; a scene without a slice is silent. Click a slice to recall its scene.</li>
+          <li><b>Scene slices.</b> Drag on the strip under the ruler to cut a slice; its ▾ (or a right-click) gives it another scene, the two swapping if that scene had a slice, and × or <kbd>Del</kbd> deletes it. When the song recalls a scene, by a step or by its pad, the scene's slice plays from its start on that beat and cycles while the scene lasts; a scene without a slice is silent. Click a slice to recall its scene.</li>
           <li><b>Light.</b> Eight five-minute stereo tracks take about 3% of one core; tracks are kept as 32-bit floats in memory (about 100 MB per five stereo minutes).</li>
           <li>Not time-stretched: stems recorded at the board's tempo stay on its bars.</li>
         </ul>
@@ -574,13 +574,14 @@
     </article>
 
     <article class="card" id="node-midicer" tabindex="0" role="button" data-group="sequences" data-group-label="MIDI sequences" data-name="MIDIcer" data-after="a stochastic sequencer after Vermona's meloDICER" data-shots="assets/shots/midicer.png" data-keys="random stochastic dice melodicer" style="--accent: var(--rose)">
-      <div class="thumb"><img src="assets/shots/midicer.png" width="736" height="1012" loading="lazy" alt="MIDIcer panel"></div>
+      <div class="thumb"><img src="assets/shots/midicer.png" width="736" height="1060" loading="lazy" alt="MIDIcer panel"></div>
       <div class="meta"><div class="row"><h3>MIDIcer</h3><span class="label">Stochastic</span></div>
         <p>Random values turn into notes only through your settings, so it is played like an instrument.</p></div>
       <div class="more">
         <ul>
           <li><b>Rhythm.</b> NOTE (1/1 to 1/32), VARIATION (longer values to the left, shorter to the right), LEGATO and REST.</li>
           <li><b>Melody.</b> LOW and HIGH set the range; a probability fader for each semitone decides how often it plays.</li>
+          <li><b>KEY and SCALE</b> draw the faders from a scale (major, minor, the modes, pentatonics, blues, whole tone) or a chord (triads, sevenths, sus, add9, m9) in any key; FREE leaves them as you draw them. <b>DICE %</b> gives the notes random probabilities, so some come up more often than others.</li>
           <li><b>DICE R / DICE M</b> keep a set of random values so the pattern repeats; <b>LIVE R / LIVE M</b> draw new ones all the time. Rhythm and melody can repeat or change independently.</li>
           <li><b>FIRST / LAST</b> set the pattern's length; RESTART, MUTE and LOCK (keep playing while you prepare new settings).</li>
           <li><b>Modes.</b> SEQ, SEQ+G (each incoming note plays a new note), QUANT1 and QUANT2; SETUP routes the two CV inputs, as on meloDICER.</li>

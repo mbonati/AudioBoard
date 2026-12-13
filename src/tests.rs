@@ -13654,6 +13654,26 @@ mod song_mode {
     }
 
     #[test]
+    fn scenes_can_be_reordered_and_the_steps_follow_them() {
+        let mut song = Song::default();
+        let [a, b, c] = [0, 1, 2].map(|_| song.add_scene(Default::default()));
+        song.add_step(c, None);
+        song.add_step(a, None);
+        let names = |s: &Song| s.scenes.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join("");
+        song.move_scene(c, 0);
+        assert_eq!(names(&song), "CAB");
+        song.move_scene(c, 99);
+        assert_eq!(names(&song), "ABC", "past the end: last");
+        song.move_scene(a, 1);
+        assert_eq!(names(&song), "BAC");
+        song.move_scene(999, 0);
+        assert_eq!(names(&song), "BAC", "an unknown scene: nothing");
+        // The steps play the same scenes as before.
+        assert_eq!(song.steps.iter().map(|s| s.scene).collect::<Vec<_>>(), [c, a]);
+        assert_eq!(song.scene(b).unwrap().name, "B");
+    }
+
+    #[test]
     fn scenes_keep_the_board_and_bring_it_back() {
         let (mut g, a, mut e) = setup();
         let (d, f, m, s) = board(&mut g, &a);

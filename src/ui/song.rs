@@ -257,6 +257,8 @@ impl SongPanel {
                     let mut remove = None;
                     let mut duplicate = None;
                     let mut add = None;
+                    let mut moved: Option<(u32, usize)> = None;
+                    let count = song.scenes.len();
                     for (i, scene) in song.scenes.iter_mut().enumerate() {
                         let at = area.min + vec2((i % cols) as f32 * (PAD.x + GAP), (i / cols) as f32 * (PAD.y + GAP));
                         let pad = Rect::from_min_size(at, PAD);
@@ -290,7 +292,7 @@ impl SongPanel {
                             p.circle_filled(pad.right_top() + vec2(-7.0, 7.0), 2.5, theme::INSET);
                         }
                         let tip = format!(
-                            "Scene {}: click to recall it{}; drag it onto the song to add a step; right-click for more",
+                            "Scene {}: click to recall it{}; drag it onto the song to add a step, or among the scenes to reorder them; right-click for more",
                             scene.name,
                             if info.running { " on the next bar" } else { "" }
                         );
@@ -329,6 +331,14 @@ impl SongPanel {
                                 duplicate = Some(scene.id);
                                 ui.close();
                             }
+                            if i > 0 && canvas::menu_item(ui, "Move earlier", "drag") {
+                                moved = Some((scene.id, i - 1));
+                                ui.close();
+                            }
+                            if i + 1 < count && canvas::menu_item(ui, "Move later", "drag") {
+                                moved = Some((scene.id, i + 1));
+                                ui.close();
+                            }
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 for c in 0..COLORS {
@@ -345,6 +355,38 @@ impl SongPanel {
                                 ui.close();
                             }
                         });
+                    }
+                    // A scene dragged among the others goes where it is let go
+                    // (a line shows where).
+                    let pointer = ui.input(|i| i.pointer.hover_pos());
+                    if let Some(id) = self.drag_scene
+                        && let Some(pt) = pointer.filter(|&q| grid.contains(q))
+                    {
+                        let col = (((pt.x - area.left() + GAP * 0.5) / (PAD.x + GAP)).round().max(0.0) as usize).min(cols);
+                        let row = ((pt.y - area.top()) / (PAD.y + GAP)).floor().max(0.0) as usize;
+                        let slot = (row * cols + col).min(count);
+                        // Where the line goes: the gap before `col` on `row`, or,
+                        // past the last scene, after it.
+                        let (r_, c_) = if slot == row * cols + col {
+                            (row, col)
+                        } else if count.is_multiple_of(cols) {
+                            (count / cols - 1, cols)
+                        } else {
+                            (count / cols, count % cols)
+                        };
+                        let x = area.left() + c_ as f32 * (PAD.x + GAP) - GAP * 0.5;
+                        let y = area.top() + r_ as f32 * (PAD.y + GAP);
+                        let from = song.scenes.iter().position(|s| s.id == id).unwrap_or(0);
+                        if slot != from && slot != from + 1 {
+                            p.vline(x, y - 1.0..=y + PAD.y + 1.0, Stroke::new(2.0, theme::ACCENT));
+                            if ui.input(|i| i.pointer.any_released()) {
+                                moved = Some((id, if slot > from { slot - 1 } else { slot }));
+                                self.drag_scene = None;
+                            }
+                        }
+                    }
+                    if let Some((id, to)) = moved {
+                        song.move_scene(id, to);
                     }
                     if let Some(id) = remove {
                         song.remove_scene(id);
@@ -904,4 +946,75 @@ pub fn chip(ui: &mut Ui, song: &Song, info: &Info, open: bool) -> Response {
     }
     p.text(pos2(r.left() + 20.0, y), Align2::LEFT_CENTER, text, theme::strong(10.0), if song.on { theme::TEXT } else { theme::TEXT_DIM });
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drags in the panel, frame by frame, as the mouse would.
+    fn drag(panel: &mut SongPanel, song: &mut Song, from: Pos2, to: Pos2) {
+        let ctx = egui::Context::default();
+        let graph = Graph::default();
+        let info = Info {
+            running: false,
+            beat: 0.0,
+            now: 0.0,
+            current: None,
+            started: 0.0,
+            coming: None,
+            coming_scene: None,
+            loaded: None,
+            edited: false,
+            tempo: 120.0,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let steps = 6;
+        let mut frames = vec![vec![egui::Event::PointerMoved(from)], vec![button(from, true)]];
+        for k in 1..=steps {
+            frames.push(vec![egui::Event::PointerMoved(from + (to - from) * k as f32 / steps as f32)]);
+        }
+        frames.push(vec![button(to, false)]);
+        frames.push(vec![]);
+        for events in frames {
+            let raw = egui::RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 400.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                panel.show(ui, song, &graph, &info);
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn dragging_a_scene_among_the_others_reorders_them() {
+        let mut song = Song::default();
+        for _ in 0..3 {
+            song.add_scene(Default::default());
+        }
+        let names = |s: &Song| s.scenes.iter().map(|s| s.name.clone()).collect::<String>();
+        let mut panel = SongPanel::default();
+        // The pads: four to a row, under the heading.
+        let top = HEADER_H + 6.0 + 24.0 + PAD.y * 0.5;
+        let pad = |i: usize| pos2(i as f32 * (PAD.x + GAP) + PAD.x * 0.5, top);
+        let gap = |i: usize| pos2(i as f32 * (PAD.x + GAP) - GAP * 0.5 + 1.0, top);
+        // Let go on the gap after C: A goes last.
+        drag(&mut panel, &mut song, pad(0), gap(3));
+        assert_eq!(names(&song), "BCA");
+        // Let go before the first: A comes back first.
+        drag(&mut panel, &mut song, pad(2), pos2(2.0, top));
+        assert_eq!(names(&song), "ABC");
+        // Let go on its own place: nothing moves, and no step is added.
+        drag(&mut panel, &mut song, pad(1), pad(1) + vec2(8.0, 0.0));
+        assert_eq!(names(&song), "ABC");
+        assert!(song.steps.is_empty());
+    }
 }
