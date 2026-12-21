@@ -1,0 +1,12 @@
+[package]
+name = "audioboard-demix"
+version = "0.1.0"
+edition = "2024"
+description = "Offline music source separation for AudioBoard: Hybrid Transformer Demucs (v4) through the vendored demucs.cpp, run on the CPU."
+publish = false
+license = "MIT"
+
+[dependencies]
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }

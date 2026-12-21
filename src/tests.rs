@@ -7356,6 +7356,145 @@ fn tape_saturation_adds_harmonics_at_a_steady_level() {
     }
 }
 
+/// Cinder in character `style`, DRIVE at `drive`; a −12 dBFS sine at `hz`
+/// through it: the second half of the left channel.
+fn cinder_run(style: usize, drive: f32, set: impl Fn(&ModuleParams), hz: f32) -> Vec<f32> {
+    use crate::audio::modules::cinder::{Cinder, DRIVE, data};
+    let p = Arc::new(ModuleParams::new(ModuleKind::Cinder));
+    p.data[data::STYLE].set(style as f32);
+    p.set(DRIVE, drive);
+    set(&p);
+    let mut c = Cinder::new(p, 48_000.0);
+    let (l, _) = drive_stereo(&mut c, 24_000, sine(hz, 0.25), None);
+    l[14_400..24_000].to_vec()
+}
+
+/// Odd and even harmonics (2nd + 4th, 3rd + 5th) against the fundamental.
+fn harmonics(tail: &[f32], hz: f32) -> (f32, f32, f32) {
+    let f = tone_amp(tail, hz);
+    let even = (tone_amp(tail, 2.0 * hz) + tone_amp(tail, 4.0 * hz)) / f;
+    let odd = (tone_amp(tail, 3.0 * hz) + tone_amp(tail, 5.0 * hz)) / f;
+    (f, even, odd)
+}
+
+#[test]
+fn cinder_every_character_grows_with_drive_at_a_steady_level() {
+    use crate::audio::modules::cinder::STYLES;
+    for (s, style) in STYLES.iter().enumerate() {
+        let rms = |x: &[f32]| rms_of(x);
+        let low = cinder_run(s, 0.1, |_| {}, 500.0);
+        let high = cinder_run(s, 0.9, |_| {}, 500.0);
+        let (_, le, lo) = harmonics(&low, 500.0);
+        let (_, he, ho) = harmonics(&high, 500.0);
+        // FUZZ is fuzzy from the start: it only gets thicker.
+        let growth = if s == crate::audio::modules::cinder::FUZZ { 1.25 } else { 2.0 };
+        assert!(
+            he + ho > growth * (le + lo) && he + ho > 0.1,
+            "{}: harmonics grow with DRIVE: {:.4} → {:.4}",
+            style.name,
+            le + lo,
+            he + ho
+        );
+        // AUTO GAIN: within a few dB of the input (a −12 dBFS sine).
+        for (x, what) in [(&low, "low"), (&high, "high")] {
+            let db = 20.0 * (rms(x) / (0.25 / 2f32.sqrt())).log10();
+            assert!(
+                (-6.0..4.0).contains(&db),
+                "{} at {what} DRIVE keeps the level: {db:.1} dB",
+                style.name
+            );
+        }
+    }
+}
+
+#[test]
+fn cinder_warm_is_gentle_and_dist_is_not() {
+    use crate::audio::modules::cinder::{DIST, WARM};
+    let (_, we, wo) = harmonics(&cinder_run(WARM, 0.3, |_| {}, 500.0), 500.0);
+    let (_, de, d_o) = harmonics(&cinder_run(DIST, 0.3, |_| {}, 500.0), 500.0);
+    assert!(we + wo < 0.08, "WARM is a touch: {}", we + wo);
+    assert!(de + d_o > 4.0 * (we + wo), "DIST bites: {}", de + d_o);
+}
+
+#[test]
+fn cinder_bias_brings_even_harmonics_and_no_dc() {
+    use crate::audio::modules::cinder::{BIAS, WARM};
+    let (_, even0, _) = harmonics(&cinder_run(WARM, 0.6, |_| {}, 500.0), 500.0);
+    let biased = cinder_run(WARM, 0.6, |p| p.set(BIAS, 0.6), 500.0);
+    let (_, even, _) = harmonics(&biased, 500.0);
+    assert!(even0 < 0.005, "symmetric: no even harmonics {even0}");
+    assert!(even > 0.03, "BIAS: even harmonics {even}");
+    let dc = biased.iter().sum::<f32>() / biased.len() as f32;
+    assert!(dc.abs() < 0.003, "no DC: {dc}");
+}
+
+#[test]
+fn cinder_fuzz_gate_sputters_quiet_notes() {
+    use crate::audio::modules::cinder::{BIAS, Cinder, DRIVE, FUZZ, data};
+    // A very quiet note: BIAS up gates it, at 0 it comes through.
+    let run = |bias: f32| {
+        let p = Arc::new(ModuleParams::new(ModuleKind::Cinder));
+        p.data[data::STYLE].set(FUZZ as f32);
+        p.set(DRIVE, 0.0);
+        p.set(BIAS, bias);
+        let mut c = Cinder::new(p, 48_000.0);
+        let (l, _) = drive_stereo(&mut c, 24_000, sine(500.0, 0.002), None);
+        rms_of(&l[14_400..])
+    };
+    let (open, gated) = (run(0.0), run(1.0));
+    assert!(gated < open * 0.5, "gated {gated} against {open}");
+}
+
+#[test]
+fn cinder_lines_up_dry_and_wet_and_keeps_the_dry_clean() {
+    use crate::audio::modules::cinder::{Cinder, MIX};
+    let click = |n: usize| if n == 4800 { (0.5, 0.5) } else { (0.0, 0.0) };
+    let peak_at = |mix: f32| {
+        let p = Arc::new(ModuleParams::new(ModuleKind::Cinder));
+        p.set(MIX, mix);
+        let mut c = Cinder::new(p, 48_000.0);
+        let (l, _) = drive_stereo(&mut c, 9600, click, None);
+        l.iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .unwrap()
+            .0
+    };
+    let (dry, wet) = (peak_at(0.0), peak_at(1.0));
+    assert!(dry.abs_diff(wet) <= 4, "dry {dry}, wet {wet}");
+    // MIX 0: the sine through untouched.
+    let tail = cinder_run(4, 1.0, |p| p.set(MIX, 0.0), 1000.0);
+    let (f, even, odd) = harmonics(&tail, 1000.0);
+    assert!((f / 0.25 - 1.0).abs() < 0.02, "unity: {f}");
+    assert!(even + odd < 1e-3, "clean: {}", even + odd);
+}
+
+#[test]
+fn cinder_keeps_aliasing_down() {
+    use crate::audio::modules::cinder::{DIST, TONE};
+    // A 5 kHz sine clipped hard: its 7th harmonic (35 kHz) would fold back
+    // to 13 kHz without oversampling.
+    let tail = cinder_run(DIST, 1.0, |p| p.set(TONE, 1.0), 5000.0);
+    let f = tone_amp(&tail, 5000.0);
+    let alias = tone_amp(&tail, 13_000.0).max(tone_amp(&tail, 23_000.0));
+    assert!(alias < f * 0.01, "aliases {:.1} dB", 20.0 * (alias / f).log10());
+}
+
+#[test]
+fn cinder_rests_in_silence() {
+    use crate::audio::modules::cinder::{BIAS, Cinder};
+    let p = Arc::new(ModuleParams::new(ModuleKind::Cinder));
+    p.set(BIAS, 1.0);
+    let mut c = Cinder::new(p, 48_000.0);
+    let (l, _) = drive_stereo(
+        &mut c,
+        96_000,
+        |n| if n < 4800 { sine(500.0, 0.5)(n) } else { (0.0, 0.0) },
+        None,
+    );
+    assert!(l[90_000..].iter().all(|x| *x == 0.0), "silent at rest");
+}
+
 /// Grains only: layer 1 alone and fully wet (no dry signal), mutations off.
 fn grains_only() -> Arc<ModuleParams> {
     use crate::audio::modules::frakture::{self, data, layer, lp};
@@ -7945,6 +8084,7 @@ fn audio_in_feeds_effects_and_texture_nodes() {
         ModuleKind::Magma,
         ModuleKind::Equalizer,
         ModuleKind::Tape,
+        ModuleKind::Cinder,
         ModuleKind::Delay,
         ModuleKind::PingPong,
         ModuleKind::Reverb,

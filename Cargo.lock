@@ -440,8 +440,9 @@ dependencies = [
 
 [[package]]
 name = "audioboard"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
+ "audioboard-demix",
  "audioboard-node",
  "audioboard-ui",
  "cc",
@@ -461,6 +462,13 @@ dependencies = [
  "serde_json",
  "symphonia",
  "vst3-host",
+]
+
+[[package]]
+name = "audioboard-demix"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

@@ -795,7 +795,7 @@ mod site_snap {
         }
         // Stems: five made-up stems of eight bars at 110 BPM, a cycle on
         // bars 3 to 5, the bass muted, the drums selected.
-        if want("stems") {
+        if want("stems") || want("stems-split") {
             use md::stems::{self as stm, data};
             let mut s = scene(110.0);
             let id = add(&mut s, ModuleKind::Stems, 0.0, 0.0);
@@ -923,7 +923,21 @@ mod site_snap {
             for (i, v) in stm::cue_sets(ids[1], 1) {
                 p.data[i].set(v);
             }
-            node_shot("stems", 150, &mut s, id);
+            if want("stems") {
+                node_shot("stems", 150, &mut s, id);
+            }
+            // SPLIT's window, then a separation under way (made up: the
+            // progress shows on the track and in the window).
+            if want("stems-split") {
+                crate::ui::stems_split::OPEN_NEXT.store(true, std::sync::atomic::Ordering::Relaxed);
+                node_shot("stems-split", 60, &mut s, id);
+                let options = stm::split::Options::default();
+                stm::split::show_job(&p, 0, &options, 4, 0.62);
+                crate::ui::stems_split::OPEN_NEXT.store(true, std::sync::atomic::Ordering::Relaxed);
+                node_shot("stems-splitting", 60, &mut s, id);
+                // The window closed: the progress on the track.
+                node_shot("stems-splitting-track", 60, &mut s, id);
+            }
         }
         // Orrery: every ring brought in, two of them turned; then CYCLE, a
         // polyrhythm of eight ring lengths under one hand, kept on a button.
@@ -1139,6 +1153,22 @@ mod site_snap {
             let f = feeder(&mut s, ModuleKind::Drone, 0.0);
             link(&mut s, f, 0, id, 0);
             node_shot("tape", FRAMES, &mut s, id);
+        }
+        if want("cinder") {
+            // A drone through the overdrive, pushed past halfway.
+            use md::cinder as cn;
+            let mut s = scene(110.0);
+            let id = add(&mut s, ModuleKind::Cinder, 0.0, 0.0);
+            let p = module_params(&s.g, id);
+            p.data[cn::data::STYLE].set(cn::FUZZ as f32);
+            p.set(cn::BIAS, 0.4);
+            p.data[cn::data::CAB].set(1.0);
+            p.set(cn::DRIVE, 0.62);
+            p.set(cn::TONE, 0.15);
+            p.set(cn::TIGHT, 90.0);
+            let f = feeder(&mut s, ModuleKind::Drone, 0.0);
+            link(&mut s, f, 0, id, 0);
+            node_shot("cinder", FRAMES, &mut s, id);
         }
         for (name, page) in [("frakture", 0.0), ("frakture-effects", 1.0), ("frakture-mutate", 2.0), ("frakture-motion", 3.0)] {
             if !want(name) {

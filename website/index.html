@@ -61,7 +61,7 @@
           <a class="btn solid" href="guide.html">Get started
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
           </a>
-          <a class="btn ghost" href="nodes.html">Browse the 40 nodes</a>
+          <a class="btn ghost" href="nodes.html">Browse the 41 nodes</a>
         </div>
         <a class="listen-chip" href="#listen">
           <span class="eq on" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
@@ -120,7 +120,7 @@
 
   <div class="marquee" aria-hidden="true">
     <div class="marquee-track">
-      <span style="--c:var(--blue)">Drone</span><span class="o" style="--c:var(--rose)">Aether</span><span style="--c:var(--green)">Larsen</span><span class="o" style="--c:var(--violet)">Vesper</span><span style="--c:var(--blue)">Sibyl</span><span class="o" style="--c:var(--teal)">Quartz</span><span style="--c:var(--rose)">Stormo</span><span style="--c:var(--orange)">Pops 66</span><span class="o" style="--c:var(--teal)">Fjord</span><span style="--c:var(--yellow)">Nullpunkt</span><span class="o" style="--c:var(--blue)">Granular</span><span style="--c:var(--rose)">Frakture</span><span class="o" style="--c:var(--green)">Magma</span><span style="--c:var(--violet)">Equalizer</span><span style="--c:var(--orange)">Prism</span><span class="o" style="--c:var(--yellow)">Iris</span><span class="o" style="--c:var(--orange)">Tape</span><span style="--c:var(--teal)">Reverb</span><span class="o" style="--c:var(--yellow)">MIDIcer</span><span style="--c:var(--blue)">Automa</span><span class="o" style="--c:var(--rose)">Colloid</span><span style="--c:var(--yellow)">Orrery</span><span class="o" style="--c:var(--green)">MIDI Looper</span><span style="--c:var(--blue)">Stems</span><span class="o" style="--c:var(--amber)">Mixer</span><span style="--c:var(--yellow)">Metronome</span><span class="o" style="--c:var(--amber)">Console</span>
+      <span style="--c:var(--blue)">Drone</span><span class="o" style="--c:var(--rose)">Aether</span><span style="--c:var(--green)">Larsen</span><span class="o" style="--c:var(--violet)">Vesper</span><span style="--c:var(--blue)">Sibyl</span><span class="o" style="--c:var(--teal)">Quartz</span><span style="--c:var(--rose)">Stormo</span><span style="--c:var(--orange)">Pops 66</span><span class="o" style="--c:var(--teal)">Fjord</span><span style="--c:var(--yellow)">Nullpunkt</span><span class="o" style="--c:var(--blue)">Granular</span><span style="--c:var(--rose)">Frakture</span><span class="o" style="--c:var(--green)">Magma</span><span style="--c:var(--violet)">Equalizer</span><span style="--c:var(--orange)">Prism</span><span class="o" style="--c:var(--yellow)">Iris</span><span class="o" style="--c:var(--orange)">Tape</span><span style="--c:var(--orange)">Cinder</span><span style="--c:var(--teal)">Reverb</span><span class="o" style="--c:var(--yellow)">MIDIcer</span><span style="--c:var(--blue)">Automa</span><span class="o" style="--c:var(--rose)">Colloid</span><span style="--c:var(--yellow)">Orrery</span><span class="o" style="--c:var(--green)">MIDI Looper</span><span style="--c:var(--blue)">Stems</span><span class="o" style="--c:var(--amber)">Mixer</span><span style="--c:var(--yellow)">Metronome</span><span class="o" style="--c:var(--amber)">Console</span>
     </div>
   </div>
 </section>
@@ -130,9 +130,26 @@
   <div class="wrap">
     <div class="section-head reveal" style="--accent: var(--amber)">
       <span class="label">New · <a href="releases.html">release notes</a></span>
-      <h2>A mixer like a DAW's, <span class="outline">and stems on the board.</span></h2>
-      <p class="lead">The Mixer grew into a full mixing desk, with buses, FX sends and returns, groups and outputs of their own on a multi-channel interface. Stems brings an arrange window: audio tracks on one timeline that follow the song.</p>
+      <h2>Stems from any song, <span class="outline">and a mixer like a DAW's.</span></h2>
+      <p class="lead">Stems now splits a song into vocals, drums, bass, guitar, keys and the rest, on your computer. The Mixer grew into a full mixing desk, with buses, FX sends and returns, groups and outputs of their own on a multi-channel interface.</p>
     </div>
+
+    <article class="spot flip reveal" style="--accent: var(--rose)">
+      <div class="spot-shot">
+        <div class="tag-row"><span class="tag">Sources</span><span class="tag" style="--c: var(--dim)">New</span></div>
+        <img src="assets/shots/stems-splitting.png" width="2096" height="1142" loading="lazy" alt="Stems splitting a track: the window shows 40% and the time left, a map of the song with six cores each lighting up its part, the stems lighting up as they are known and the steps; the track shows the same parts over its waveform." data-title="SPLIT">
+      </div>
+      <div class="spot-text">
+        <h3>Stem splitting</h3>
+        <div class="after">Demucs, offline, inside Stems</div>
+        <p>Select a track, click <strong>SPLIT</strong>, tick the stems you want: Meta's Hybrid Transformer Demucs separates them on your processor, nothing is uploaded. A map of the song shows each core working through its part, with the time left; the stems come back as tracks in their colours, and they add up to the original exactly.</p>
+        <ul class="specs">
+          <li><b>Quality</b> Fast (6-source model), High (Demucs' fine-tuned models), Best (three passes averaged).</li>
+          <li><b>Stems</b> vocals, drums, bass, guitar, keys and other: a vocal and an instrumental, or the whole set.</li>
+          <li><b>Normalize</b> to a true peak or a loudness in LUFS, keeping the stems' balance or each on its own.</li>
+        </ul>
+      </div>
+    </article>
 
     <article class="spot reveal" style="--accent: var(--amber)">
       <div class="spot-shot">

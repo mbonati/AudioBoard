@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # Release packages (scripts/package.sh)
 /dist
+
+# Stem-separation models for packaging (scripts/fetch-stem-models.sh models)
+/models

@@ -55,8 +55,28 @@
 
   <article class="prose">
     <section id="unreleased">
-      <h2>Unreleased</h2>
+      <h2>Unreleased <span class="dim" style="font-size: .6em">v0.2.0</span></h2>
       <p class="dim">On the way to the next release.</p>
+      <figure>
+        <img src="assets/shots/stems-splitting.png" width="2096" height="1142" loading="lazy" alt="Stems splitting a track: the window shows 40% and the time left, a map of the song with six cores each lighting up its part, the stems lighting up as they are known and the steps; the track shows the same parts over its waveform." data-title="SPLIT">
+        <figcaption>SPLIT, separating a track into stems on the computer</figcaption>
+      </figure>
+      <h3><a href="nodes.html#node-cinder">Cinder</a>, a new effect: distortion and saturation</h3>
+      <ul>
+        <li>Guitar-style drive voiced for anything: <b>WARM</b> (tape-like glue), <b>TUBE</b> (even harmonics), <b>DRIVE</b> (an overdrive's mid hump, the clean note kept), <b>DIST</b> (hard and tight) and <b>FUZZ</b> (lopsided, gated with BIAS).</li>
+        <li>DRIVE, TONE, TIGHT (a high-pass before the curve), BIAS (even harmonics), MIX (parallel) and OUTPUT; CAB (a speaker's band) and AUTO GAIN (the level held as DRIVE rises).</li>
+        <li>The curve at 8× oversampling, for a clean top end even when clipped hard.</li>
+      </ul>
+      <h3>Stems: split a song into stems, offline</h3>
+      <ul>
+        <li><strong>SPLIT</strong> separates a <a href="nodes.html#node-stems">Stems</a> track into vocals, drums, bass, guitar, keys and other, with Meta's Hybrid Transformer Demucs (v4) run on the CPU through demucs.cpp, compiled into the app: no server, no upload, no Python. Choose the stems (or a preset: all, vocals + instrumental, rhythm section) and the quality: <b>Fast</b> (the 6-source model), <b>High</b> (the fine-tuned vocals, drums and bass models, Demucs' best) or <b>Best</b> (High with three time-shifted passes averaged). The song is cut into a chunk per core, so separation uses the whole processor.</li>
+        <li><strong>Four times faster than demucs.cpp.</strong> Its convolutions, norms, attention and activations are rewritten to walk memory in order and skip upstream's copies: one segment takes 22 s instead of 87 s on an i7 core, with the same results (checked against the original kernels for every shape the models use).</li>
+        <li><strong>Stems that add up.</strong> <i>Other</i> is the track minus the stems chosen, so the stems played together null against the original, at its own sample rate.</li>
+        <li><strong>Progress you can follow.</strong> The window shows the percentage and the time left, a map of the song with each core's part lighting up as it goes, the stems lighting up as they are known, and the steps; the track shows its parts unveiled over its own waveform, and SPLIT shows the percentage. Drag the window anywhere on the board; the work runs in the background and can be cancelled.</li>
+        <li><strong>Normalization.</strong> Stems normalized to a true peak (dBTP) or an integrated loudness (LUFS, EBU R128, true peak held at −1 dBTP), each on its own or all by one gain to keep their balance. A track's menu normalizes any track into a copy beside its file.</li>
+        <li><strong>Files.</strong> WAV 32-bit float or 24-bit, in a “‹name› Stems” folder beside the track; they come in as tracks in their colours, at the track's place on the timeline.</li>
+        <li><strong>The models</strong> (55–305 MB) are installed once with <code>scripts/fetch-stem-models.sh</code>, the only step that goes online, checked against their SHA-256.</li>
+      </ul>
       <figure>
         <img src="assets/shots/mixconsole-1x.png" srcset="assets/shots/mixconsole-1x.png 1880w, assets/shots/mixconsole.png 3760w" sizes="(max-width: 900px) 100vw, 820px" width="1880" height="790" loading="lazy" alt="The MixConsole with channel strips, FX returns, groups, send masters and the main strip." data-zoom="assets/shots/mixconsole.png" data-title="MixConsole">
         <figcaption>The new MixConsole</figcaption>
