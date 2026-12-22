@@ -14,7 +14,7 @@ use super::widgets;
 use crate::audio::engine::NodeId;
 use crate::audio::midi::note_hz;
 use crate::audio::modules::{
-    ModuleDef, ModuleKind, ModuleParams, aether, arpeggiator, audio_in, automa, colloid, delay,
+    ModuleDef, ModuleKind, ModuleParams, aether, arpeggiator, audio_in, automa, cinder, colloid, delay,
     drone, equalizer, filter, fjord, frakture, granular, iris, larsen, looper, magma, metronome,
     midi_cc,
     midi_in, midi_note, midicer, nullpunkt, orrery, pingpong, pops, prism, random, resonator,
@@ -69,6 +69,9 @@ pub fn size(def: &ModuleDef) -> Vec2 {
     }
     if std::ptr::eq(def, &tape::DEF) {
         return super::tape::SIZE;
+    }
+    if std::ptr::eq(def, &cinder::DEF) {
+        return super::cinder::SIZE;
     }
     if std::ptr::eq(def, &nullpunkt::DEF) {
         return super::nullpunkt::SIZE;
@@ -286,6 +289,16 @@ pub fn draw(
         super::stems::draw(v, id, accent, m, outputs.first().copied().unwrap_or(false));
         return MapButton::default();
     }
+    if kind == ModuleKind::Cinder {
+        super::cinder::draw(
+            v,
+            id,
+            accent,
+            m,
+            (patched(0), outputs.first().copied().unwrap_or(false)),
+        );
+        return MapButton::default();
+    }
     if kind == ModuleKind::Tape {
         super::tape::draw(
             v,
@@ -464,6 +477,7 @@ pub fn draw(
         | ModuleKind::Fjord
         | ModuleKind::Splitter
         | ModuleKind::Tape
+        | ModuleKind::Cinder
         | ModuleKind::Nullpunkt
         | ModuleKind::Aether
         | ModuleKind::Larsen
@@ -800,6 +814,7 @@ fn readout(kind: ModuleKind, p: &ModuleParams, tempo: f32) -> (String, String) {
         ModuleKind::Fjord => super::fjord::readout(p),
         ModuleKind::Splitter => super::splitter::readout(p),
         ModuleKind::Tape => super::tape::readout(p),
+        ModuleKind::Cinder => super::cinder::readout(p),
         ModuleKind::Nullpunkt => super::nullpunkt::readout(p),
         ModuleKind::Aether => super::aether::readout(p),
         ModuleKind::Larsen => super::larsen::readout(p),

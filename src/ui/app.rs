@@ -2816,7 +2816,7 @@ fn clock_outputs(sync: &SyncSettings) -> Vec<String> {
 }
 
 /// Creates `dir` if needed and opens it in the file manager.
-fn reveal(dir: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn reveal(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let opener = if cfg!(target_os = "macos") {
         "open"

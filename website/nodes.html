@@ -38,7 +38,7 @@
 <main id="main">
 <section class="page-hero">
   <div class="wrap">
-    <span class="label">Catalogue · 40 built-in nodes + plugins</span>
+    <span class="label">Catalogue · 41 built-in nodes + plugins</span>
     <h1>Every node, <span class="outline" style="--accent: var(--teal)">on the board.</span></h1>
     <p class="lead">Sources make sound, textures and effects shape it, MIDI nodes play and move it, mixers bring it home, and Iris turns it into pictures. Every cable is stereo; mono sources write the same signal to both sides. Click a node for its full description; every picture is its real panel, rendered from the app while the board plays.</p>
   </div>
@@ -277,10 +277,10 @@
       </div>
     </article>
 
-    <article class="card" id="node-stems" tabindex="0" role="button" data-group="sources" data-group-label="Sources" data-name="Stems" data-shots="assets/shots/stems.png" data-keys="multitrack stems tracks player arrange daw logic wav aiff mp3 cycle loop region bpm tempo detection scenes song slices" style="--accent: var(--blue)">
+    <article class="card" id="node-stems" tabindex="0" role="button" data-group="sources" data-group-label="Sources" data-name="Stems" data-shots="assets/shots/stems.png" data-keys="multitrack stems tracks player arrange daw logic wav aiff mp3 cycle loop region bpm tempo detection scenes song slices split separation demucs vocals drums bass guitar keys karaoke instrumental normalize loudness lufs peak" style="--accent: var(--blue)">
       <div class="thumb"><img src="assets/shots/stems.png" width="2096" height="1142" loading="lazy" alt="Stems panel: five coloured tracks on one timeline, the scene slices Intro, Verse and Chorus under the ruler, Verse playing and cycling"></div>
       <div class="meta"><div class="row"><h3>Stems</h3><span class="label">Multitrack</span></div>
-        <p>A small arrange window: up to eight audio tracks (WAV, AIFF or MP3, mono or stereo) on one timeline, each in its own colour, with a cycle region, tempo detection and slices that follow the song's scenes.</p></div>
+        <p>A small arrange window: up to eight audio tracks (WAV, AIFF or MP3, mono or stereo) on one timeline, each in its own colour, with a cycle region, tempo detection and slices that follow the song's scenes. SPLIT separates a track into stems, offline.</p></div>
       <div class="more">
         <p>For playing stems, a backing track or a rough mix against the board: each track shows its waveform and drags along the timeline, on the beat with SNAP. Files are read in the background and stay where they are: the project keeps their paths.</p>
         <table><tr><th>Part</th><th>What it does</th></tr>
@@ -288,10 +288,13 @@
           <tr><td>TRANSPORT</td><td>home · PLAY / PAUSE · STOP · CYCLE · position in bars and time</td></tr>
           <tr><td>SYNC</td><td>Start and Stop with the board, joining at its song position</td></tr>
           <tr><td>TEMPO</td><td>each file's tempo and first beat · → TEMPO · ALIGN on bar 1</td></tr>
-          <tr><td>SLICES</td><td>a part of the timeline per song scene · FREE</td></tr></table>
+          <tr><td>SLICES</td><td>a part of the timeline per song scene · FREE</td></tr>
+          <tr><td>SPLIT</td><td>the selected track into vocals, drums, bass, guitar, keys and other · Fast, High, Best · normalize</td></tr></table>
         <ul>
           <li><b>Cycle.</b> Draw the region on the ruler's upper half; loops and every jump of the playhead are crossfaded, so nothing clicks.</li>
           <li><b>Scene slices.</b> Drag on the strip under the ruler to cut a slice; its ▾ (or a right-click) gives it another scene, the two swapping if that scene had a slice, and × or <kbd>Del</kbd> deletes it. When the song recalls a scene, by a step or by its pad, the scene's slice plays from its start on that beat and cycles while the scene lasts; a scene without a slice is silent. Click a slice to recall its scene.</li>
+          <li><b>SPLIT, offline.</b> Separates a track into stems with Meta's Hybrid Transformer Demucs, run on your computer through demucs.cpp: nothing is uploaded. <b>Fast</b> uses the 6-source model; <b>High</b> the fine-tuned vocals, drums and bass models; <b>Best</b> three time-shifted passes of each, averaged. <i>Other</i> is the track minus the stems chosen, so the stems always add up to the original (vocals + other: a vocal and an instrumental). A window shows every step's progress, the time elapsed and left; the track shows it too. The stems come in as tracks in their colours, as WAV files (32-bit float or 24-bit) beside the original.</li>
+          <li><b>Normalize.</b> The stems to a true peak (dBTP) or a loudness (LUFS, EBU R128), each alone or all by one gain to keep their balance; and any track from its menu, into a normalized copy.</li>
           <li><b>Light.</b> Eight five-minute stereo tracks take about 3% of one core; tracks are kept as 32-bit floats in memory (about 100 MB per five stereo minutes).</li>
           <li>Not time-stretched: stems recorded at the board's tempo stay on its bars.</li>
         </ul>
@@ -398,7 +401,7 @@
   <header>
     <span class="label">03 · Effects</span>
     <h2>Effects</h2>
-    <p>Filters, a dynamic EQ and a 24-band one, a tape machine, echoes and a reverb that can freeze. Every effect can be bypassed (crossfaded, while it keeps running underneath), and rests once its tail has gone quiet.</p>
+    <p>Filters, a dynamic EQ and a 24-band one, a tape machine, a distortion, echoes and a reverb that can freeze. Every effect can be bypassed (crossfaded, while it keeps running underneath), and rests once its tail has gone quiet.</p>
   </header>
   <div class="cards">
     <article class="card" id="node-filter" tabindex="0" role="button" data-group="effects" data-group-label="Effects" data-name="Filter" data-shots="assets/shots/filter.png" data-keys="svf lowpass cutoff resonance" style="--accent: var(--orange)">
@@ -475,6 +478,21 @@
           <li><b>The deck</b> runs with the sound: reels at their real ratio, the tape sagging with wow, the head glowing with the signal, VU needles for input and output. ■ and ▶ stop the tape with its pitch falling and spin it back up.</li>
         </ul>
         <p>COMPACT or FULL in the header picks the view. The dry signal is lined up with the tape's latency, so MIX doesn't comb.</p>
+      </div>
+    </article>
+
+    <article class="card" id="node-cinder" tabindex="0" role="button" data-group="effects" data-group-label="Effects" data-name="Cinder" data-after="after the classic overdrive, distortion and fuzz pedals" data-shots="assets/shots/cinder.png" data-keys="distortion overdrive fuzz saturation drive tube" style="--accent: var(--orange)">
+      <div class="thumb"><img src="assets/shots/cinder.png" width="1056" height="668" loading="lazy" alt="Cinder panel"></div>
+      <div class="meta"><div class="row"><h3>Cinder</h3><span class="label">Distortion · saturation</span></div>
+        <p>From a breath of warmth to a sputtering fuzz: guitar-style drive, voiced for vocals, drums, synths and buses too.</p></div>
+      <div class="more">
+        <ul>
+          <li><b>Characters.</b> WARM (a soft tanh: tape-like glue), TUBE (a triode's uneven curve: even harmonics), DRIVE (an overdrive's mid hump, the clean note kept under it), DIST (hard and tight) and FUZZ (lopsided, nearly square; BIAS up gates it into sputter).</li>
+          <li><b>Knobs.</b> DRIVE (in dB of gain), TONE (the top cut swept, presence on the bright side), TIGHT (a high-pass before the curve: less mud), BIAS (even harmonics), MIX (parallel saturation) and OUTPUT.</li>
+          <li><b>CAB</b> adds a guitar speaker's band after the curve; <b>AUTO GAIN</b> holds the level as DRIVE rises.</li>
+          <li><b>8× oversampling</b> in three half-band stages: a clean top end even when clipped hard. The dry signal takes the same filters, so MIX lines up to the sample.</li>
+        </ul>
+        <p>The panel draws the curve as it stands, with dots where the signal's peaks reach (orange past the knee), and a sine through it, before and after.</p>
       </div>
     </article>
 

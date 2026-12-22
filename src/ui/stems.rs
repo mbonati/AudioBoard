@@ -258,6 +258,8 @@ struct View {
     notice: Option<(String, f64, bool)>,
     /// The slice the context menu is for (none: the strip).
     menu: Option<usize>,
+    /// The SPLIT window.
+    split: super::stems_split::SplitUi,
 }
 
 struct Panel<'a, 'b> {
@@ -351,8 +353,12 @@ pub fn draw(v: &NodeView, id: NodeId, accent: Color32, m: &ModuleNode, out: bool
     s.overview(&mut view);
     s.playhead();
     s.footer(&view);
+    s.split_window(&mut view);
 
-    let busy = playing
+    let splitting = st::split::job(p).is_some_and(|j| j.status().running());
+    let busy = splitting
+        || super::stems_split::normalizing()
+        || playing
         || blink
         || st::loading(p)
         || view.meters.iter().any(|m| m.level > 1e-4 || m.peak > 1e-4)
@@ -851,11 +857,35 @@ impl Panel<'_, '_> {
     fn corner(&self, view: &mut View) {
         let (v, p) = (self.v, self.p);
         let [y0, y1] = RULER_Y;
+        // SPLIT: the selected track into stems (its progress while it runs).
+        let job = st::split::job(p).map(|j| j.status());
+        let running = job.as_ref().filter(|s| s.running());
+        let label = match running {
+            Some(s) => format!("{:.0}%", s.progress() * 100.0),
+            None => "SPLIT".to_owned(),
+        };
+        if self
+            .chip(
+                "split",
+                v.r(PAD + 48.0, y0 + 1.0, PAD + 84.0, y1 - 1.0),
+                &label,
+                running.is_some(),
+                self.accent,
+                "Split the selected track into stems (vocals, drums, bass, guitar, keys, other), on this computer",
+            )
+            .clicked()
+        {
+            match (running, self.selected()) {
+                (Some(_), _) => view.split.open = true,
+                (None, Some(t)) => view.split.open_on(t, TRACKS - self.n()),
+                (None, None) => self.notify(view, "Select a track to split", true),
+            }
+        }
         if self.n() < TRACKS
             && self
                 .chip(
                     "add",
-                    v.r(PAD, y0 + 1.0, PAD + 58.0, y1 - 1.0),
+                    v.r(PAD, y0 + 1.0, PAD + 44.0, y1 - 1.0),
                     "+ ADD",
                     false,
                     self.accent,
@@ -1552,6 +1582,7 @@ impl Panel<'_, '_> {
                 remove = Some(t);
             }
             self.lane(view, &paint, t, solo);
+            self.split_overlay(view, t);
         }
         if n < TRACKS {
             self.add_lane(view, n);
@@ -1573,9 +1604,10 @@ impl Panel<'_, '_> {
         let rect = v.r(PAD, y, PAD + HEAD_W - 6.0, y + LANE_H);
         // Click to select (under the controls).
         let resp = v.ui.interact(rect, self.uid(("head", t)), Sense::click());
-        if resp.clicked() {
+        if resp.clicked() || resp.secondary_clicked() {
             p.data[data::SELECTED].set(t as f32);
         }
+        egui::Popup::context_menu(&resp).show(|ui| self.track_menu(ui, view, t));
         v.painter.rect_filled(
             rect,
             3.0 * z,
@@ -2141,6 +2173,169 @@ impl Panel<'_, '_> {
             PLAYHEAD,
             Stroke::NONE,
         ));
+    }
+
+    /// Track `t`'s menu: split it, normalise it.
+    fn track_menu(&self, ui: &mut egui::Ui, view: &mut View, t: usize) {
+        use super::canvas::menu_item;
+        let p = self.p;
+        let Some(lane) = self.lanes.get(t) else { return };
+        ui.label(
+            egui::RichText::new(format!("{} · {}", t + 1, clip_text(&lane.name, 32)))
+                .size(10.5)
+                .color(theme::ACCENT),
+        );
+        let ready = lane.clip.is_some();
+        let running = st::split::job(p).is_some_and(|j| j.status().running());
+        if ui
+            .add_enabled_ui(ready && !running, |ui| menu_item(ui, "Split into stems…", "SPLIT"))
+            .inner
+        {
+            view.split.open_on(t, TRACKS - self.n());
+            ui.close();
+        }
+        ui.separator();
+        ui.label(
+            egui::RichText::new("Normalize (writes a normalized copy)")
+                .size(9.5)
+                .color(theme::TEXT_FAINT),
+        );
+        use crate::audio::loudness::Target;
+        for (label, hint, target) in [
+            ("Peak −1 dBTP", "", Target::Peak(-1.0)),
+            ("Peak −0.1 dBTP", "", Target::Peak(-0.1)),
+            ("Loudness −14 LUFS", "streaming", Target::Loudness { lufs: -14.0, ceiling: -1.0 }),
+            ("Loudness −16 LUFS", "", Target::Loudness { lufs: -16.0, ceiling: -1.0 }),
+            ("Loudness −23 LUFS", "EBU R128", Target::Loudness { lufs: -23.0, ceiling: -1.0 }),
+        ] {
+            if ui.add_enabled_ui(ready, |ui| menu_item(ui, label, hint)).inner {
+                super::stems_split::normalize(p, t, target, lane.name.clone());
+                self.notify(view, format!("Normalizing {}…", lane.name), false);
+                ui.close();
+            }
+        }
+    }
+
+    /// Over the track being split: how far the separation is (click to
+    /// see it in full).
+    fn split_overlay(&self, view: &mut View, t: usize) {
+        let (v, z) = (self.v, self.z());
+        let Some(job) = st::split::job(self.p) else { return };
+        let s = job.status();
+        if !s.running() || self.lanes[t].id != s.source_id {
+            return;
+        }
+        let y = self.lane_y(t);
+        let r = self.area(y, y + LANE_H);
+        let paint = self.clipped(r);
+        let p = s.progress();
+
+        // Over the clip, the parts the cores separate side by side: what
+        // each has done shows through, the rest stays veiled.
+        let off = st::offset(self.p, t);
+        let (ca, cb) = (self.x_of(off), self.x_of(off + s.seconds));
+        let veil = alpha(theme::INSET, 0.72);
+        if s.chunks.is_empty() {
+            paint.rect_filled(r, 2.0 * z, veil);
+        } else {
+            let n = s.chunks.len();
+            paint.rect_filled(Rect::from_min_max(r.min, pos2(ca.max(r.left()), r.bottom())), 0.0, veil);
+            paint.rect_filled(Rect::from_min_max(pos2(cb.min(r.right()), r.top()), r.max), 0.0, veil);
+            for (i, f) in s.chunks.iter().enumerate() {
+                let x0 = ca + (cb - ca) * i as f32 / n as f32;
+                let x1 = ca + (cb - ca) * (i + 1) as f32 / n as f32;
+                let xh = x0 + (x1 - x0) * f;
+                paint.rect_filled(
+                    Rect::from_min_max(pos2(x0, r.top()), pos2(xh, r.bottom())),
+                    0.0,
+                    alpha(self.accent, 0.10),
+                );
+                paint.rect_filled(Rect::from_min_max(pos2(xh, r.top()), pos2(x1, r.bottom())), 0.0, veil);
+                if i > 0 {
+                    paint.line_segment(
+                        [pos2(x0, r.top()), pos2(x0, r.bottom())],
+                        Stroke::new(1.0, alpha(theme::TEXT, 0.2)),
+                    );
+                }
+                if *f > 0.0 && *f < 1.0 {
+                    paint.line_segment(
+                        [pos2(xh, r.top() + 2.0 * z), pos2(xh, r.bottom() - 2.0 * z)],
+                        Stroke::new(1.5 * z, alpha(Color32::WHITE, 0.85)),
+                    );
+                }
+            }
+        }
+        let bar = Rect::from_min_max(
+            pos2(r.left(), r.bottom() - 6.0 * z),
+            pos2(r.left() + r.width() * p, r.bottom() - 2.0 * z),
+        );
+        paint.rect_filled(
+            Rect::from_min_max(pos2(r.left(), bar.top()), pos2(r.right(), bar.bottom())),
+            2.0 * z,
+            alpha(self.accent, 0.15),
+        );
+        paint.rect_filled(bar, 2.0 * z, self.accent);
+        // the label on a plate of its own, legible over the waveform
+        paint.rect_filled(
+            Rect::from_min_size(
+                self.v.p(X0 + 6.0, y + LANE_H * 0.5 - 15.0),
+                vec2(190.0 * z, 30.0 * z),
+            ),
+            3.0 * z,
+            alpha(theme::INSET, 0.85),
+        );
+        let step = s.steps.get(s.current).map(|x| x.label.clone()).unwrap_or_default();
+        let left = s
+            .remaining()
+            .map(|r| format!(" · {} left", super::stems_split::clock(r)))
+            .unwrap_or_default();
+        v.text(
+            X0 + 12.0,
+            y + LANE_H * 0.5 - 7.0,
+            Align2::LEFT_CENTER,
+            format!("Splitting into stems · {:.0}%{left}", p * 100.0),
+            theme::strong(9.0 * z),
+            theme::TEXT,
+        );
+        v.text(
+            X0 + 12.0,
+            y + LANE_H * 0.5 + 7.0,
+            Align2::LEFT_CENTER,
+            step,
+            v.font(7.5),
+            theme::TEXT_DIM,
+        );
+        let resp = v
+            .ui
+            .interact(r, self.uid(("split-overlay", t)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Click to see the separation's progress, or cancel it");
+        if resp.clicked() {
+            view.split.open = true;
+        }
+    }
+
+    /// The SPLIT window, and the messages of the work done in the
+    /// background.
+    fn split_window(&self, view: &mut View) {
+        #[cfg(test)]
+        if super::stems_split::OPEN_NEXT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            view.split.open_on(self.selected().unwrap_or(0), TRACKS - self.n());
+        }
+        for (text, err) in super::stems_split::take_messages(self.p) {
+            self.notify(view, text, err);
+        }
+        let mut notes = Vec::new();
+        super::stems_split::window(
+            self.v.ui.ctx(),
+            self.uid("split-window"),
+            self.p,
+            &mut view.split,
+            &mut |t, e| notes.push((t, e)),
+        );
+        for (t, e) in notes {
+            self.notify(view, t, e);
+        }
     }
 
     fn footer(&self, view: &View) {

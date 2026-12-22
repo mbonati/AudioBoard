@@ -103,6 +103,7 @@ impl NodeType {
                 NodeType::Module(ModuleKind::Equalizer),
                 NodeType::Module(ModuleKind::Prism),
                 NodeType::Module(ModuleKind::Tape),
+                NodeType::Module(ModuleKind::Cinder),
                 NodeType::Module(ModuleKind::Delay),
                 NodeType::Module(ModuleKind::PingPong),
                 NodeType::Module(ModuleKind::Reverb),

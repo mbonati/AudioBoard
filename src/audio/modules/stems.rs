@@ -25,6 +25,7 @@
 //! the board's tempo from a track, and line a track's first beat up with a
 //! bar.
 
+pub mod split;
 pub mod tempo;
 
 use std::path::Path;
@@ -549,6 +550,22 @@ pub fn remove(p: &ModuleParams, t: usize) {
         p.data[data::SELECTED].set(list.len().saturating_sub(1) as f32);
     }
     p.lanes.set(Some(Arc::new(list)));
+}
+
+/// Swaps the file of the track whose lane is `id` for the one at `path`,
+/// read in the background; the track keeps its settings (any thread).
+pub fn replace_file(p: &Arc<ModuleParams>, id: u64, path: &str) {
+    let mut job = None;
+    edit(p, |list| {
+        if let Some(l) = list.iter_mut().find(|l| l.id == id) {
+            let fresh = Lane::pending(path);
+            job = Some((fresh.id, path.to_owned()));
+            *l = fresh;
+        }
+    });
+    if let Some(j) = job {
+        load_in_background(p, vec![j]);
+    }
 }
 
 /// Puts the tracks a project kept back, their files read in the

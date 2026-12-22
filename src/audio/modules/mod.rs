@@ -7,6 +7,7 @@ pub mod aether;
 pub mod arpeggiator;
 pub mod audio_in;
 pub mod automa;
+pub mod cinder;
 pub mod colloid;
 pub mod delay;
 pub mod drone;
@@ -78,6 +79,7 @@ pub enum ModuleKind {
     Equalizer,
     Prism,
     Tape,
+    Cinder,
     Delay,
     PingPong,
     Reverb,
@@ -102,7 +104,7 @@ pub enum ModuleKind {
 }
 
 impl ModuleKind {
-    pub const ALL: [ModuleKind; 37] = [
+    pub const ALL: [ModuleKind; 38] = [
         ModuleKind::Drone,
         ModuleKind::Aether,
         ModuleKind::Larsen,
@@ -121,6 +123,7 @@ impl ModuleKind {
         ModuleKind::Equalizer,
         ModuleKind::Prism,
         ModuleKind::Tape,
+        ModuleKind::Cinder,
         ModuleKind::Delay,
         ModuleKind::PingPong,
         ModuleKind::Reverb,
@@ -162,6 +165,7 @@ impl ModuleKind {
             ModuleKind::Prism => &prism::DEF,
             ModuleKind::Magma => &magma::DEF,
             ModuleKind::Tape => &tape::DEF,
+            ModuleKind::Cinder => &cinder::DEF,
             ModuleKind::Delay => &delay::DEF,
             ModuleKind::PingPong => &pingpong::DEF,
             ModuleKind::Reverb => &reverb::DEF,
@@ -232,6 +236,7 @@ impl ModuleKind {
             ModuleKind::Prism => Box::new(prism::Prism::new(params, sample_rate)),
             ModuleKind::Magma => Box::new(magma::Magma::new(params, midi.clone(), sample_rate)),
             ModuleKind::Tape => Box::new(tape::Tape::new(params, sample_rate)),
+            ModuleKind::Cinder => Box::new(cinder::Cinder::new(params, sample_rate)),
             ModuleKind::Delay => Box::new(delay::Delay::new(params, sample_rate)),
             ModuleKind::PingPong => Box::new(pingpong::PingPong::new(params, sample_rate)),
             ModuleKind::Reverb => Box::new(reverb::Reverb::new(params, sample_rate)),
