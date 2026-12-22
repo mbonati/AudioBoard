@@ -48,6 +48,7 @@
   <nav class="toc" aria-label="On this page">
     <span class="label">Versions</span>
     <a href="#unreleased">Unreleased</a>
+    <a href="#v0.1.5">v0.1.5</a>
     <a href="#v0.1.4">v0.1.4</a>
     <a href="#v0.1.2">v0.1.2</a>
     <a href="#v0.1.1">v0.1.1</a>
@@ -61,12 +62,6 @@
         <img src="assets/shots/stems-splitting.png" width="2096" height="1142" loading="lazy" alt="Stems splitting a track: the window shows 40% and the time left, a map of the song with six cores each lighting up its part, the stems lighting up as they are known and the steps; the track shows the same parts over its waveform." data-title="SPLIT">
         <figcaption>SPLIT, separating a track into stems on the computer</figcaption>
       </figure>
-      <h3><a href="nodes.html#node-cinder">Cinder</a>, a new effect: distortion and saturation</h3>
-      <ul>
-        <li>Guitar-style drive voiced for anything: <b>WARM</b> (tape-like glue), <b>TUBE</b> (even harmonics), <b>DRIVE</b> (an overdrive's mid hump, the clean note kept), <b>DIST</b> (hard and tight) and <b>FUZZ</b> (lopsided, gated with BIAS).</li>
-        <li>DRIVE, TONE, TIGHT (a high-pass before the curve), BIAS (even harmonics), MIX (parallel) and OUTPUT; CAB (a speaker's band) and AUTO GAIN (the level held as DRIVE rises).</li>
-        <li>The curve at 8× oversampling, for a clean top end even when clipped hard.</li>
-      </ul>
       <h3>Stems: split a song into stems, offline</h3>
       <ul>
         <li><strong>SPLIT</strong> separates a <a href="nodes.html#node-stems">Stems</a> track into vocals, drums, bass, guitar, keys and other, with Meta's Hybrid Transformer Demucs (v4) run on the CPU through demucs.cpp, compiled into the app: no server, no upload, no Python. Choose the stems (or a preset: all, vocals + instrumental, rhythm section) and the quality: <b>Fast</b> (the 6-source model), <b>High</b> (the fine-tuned vocals, drums and bass models, Demucs' best) or <b>Best</b> (High with three time-shifted passes averaged). The song is cut into a chunk per core, so separation uses the whole processor.</li>
@@ -77,26 +72,21 @@
         <li><strong>Files.</strong> WAV 32-bit float or 24-bit, in a “‹name› Stems” folder beside the track; they come in as tracks in their colours, at the track's place on the timeline.</li>
         <li><strong>The models</strong> (55–305 MB) are installed once with <code>scripts/fetch-stem-models.sh</code>, the only step that goes online, checked against their SHA-256.</li>
       </ul>
-      <figure>
-        <img src="assets/shots/mixconsole-1x.png" srcset="assets/shots/mixconsole-1x.png 1880w, assets/shots/mixconsole.png 3760w" sizes="(max-width: 900px) 100vw, 820px" width="1880" height="790" loading="lazy" alt="The MixConsole with channel strips, FX returns, groups, send masters and the main strip." data-zoom="assets/shots/mixconsole.png" data-title="MixConsole">
-        <figcaption>The new MixConsole</figcaption>
-      </figure>
+      <h3><a href="nodes.html#node-cinder">Cinder</a>, a new effect: distortion and saturation</h3>
+      <ul>
+        <li>Guitar-style drive voiced for anything: <b>WARM</b> (tape-like glue), <b>TUBE</b> (even harmonics), <b>DRIVE</b> (an overdrive's mid hump, the clean note kept), <b>DIST</b> (hard and tight) and <b>FUZZ</b> (lopsided, gated with BIAS).</li>
+        <li>DRIVE, TONE, TIGHT (a high-pass before the curve), BIAS (even harmonics), MIX (parallel) and OUTPUT; CAB (a speaker's band) and AUTO GAIN (the level held as DRIVE rises).</li>
+        <li>The curve at 8× oversampling, for a clean top end even when clipped hard.</li>
+        <li>Its panel draws the curve as set, marks where the signal's peaks land on it, and says how many dB past the knee they drive; a sine shows the sound before and after.</li>
+      </ul>
       <h3>Mixer</h3>
       <ul>
-        <li><strong>Channels.</strong> Rebuilt in the manner of Cubase's and Logic's mixers. Add channels as you go (1–24) with + and −. Each has trim, polarity, pan, mute, solo and an editable name.</li>
-        <li><strong>Sends and returns.</strong> Four FX sends (A–D), each pre or post fader, with send masters and output ports. Four FX returns, so an effect can be patched send → effect → return on the same mixer.</li>
-        <li><strong>Groups and routing.</strong> Four groups. Every channel, return and group goes to the main mix, a group, or an output pair of the interface. The master gained MONO.</li>
-        <li><strong>MixConsole.</strong> DAW-style strips: dB-scaled faders, stereo meters with clip lights, level and peak readouts, coloured name plates. In a window of its own, or <strong>docked under the board</strong> in the node and track views, with a tab for each docked Mixer.</li>
         <li><strong>Names everywhere.</strong> Channels, FX returns, groups and sends take a name typed on their plate, saved in the project; group names show in the routing tags and menus.</li>
         <li><strong>Show in MixConsole.</strong> A node that plays into a Mixer, directly or through effects, has a fader button in its header: it opens that console at its channel, which flashes. The other way, a click on a strip's source name zooms the board onto that node.</li>
-        <li><strong>The card.</strong> Redrawn on the canvas: channel rows with pan, four send knobs, fader, meter and route tag, then the FX section and the master row.</li>
       </ul>
-      <h3>Audio, nodes and controls</h3>
+      <h3>Nodes</h3>
       <ul>
-        <li><strong>Multi-channel interfaces.</strong> Up to 64 outputs (32 pairs) and 32 inputs. Mixer channels, sends, returns and groups can each play on outputs of their own.</li>
-        <li><strong><a href="nodes.html#node-metronome">Metronome</a></strong>, a new source. It follows the transport with an accented first beat and 1–4 subdivisions, in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own outputs for the headphones.</li>
         <li><strong><a href="nodes.html#node-midicer">MIDIcer</a> in a key.</strong> KEY and SCALE draw its melody from a scale (major, minor, the modes, pentatonics, blues, whole tone) or a chord (triads, sevenths, sus, add9, m9) in any key; DICE % gives its notes random probabilities, so not every note is equally likely.</li>
-        <li><strong>MIDI learn</strong> on every knob, fader and button, from MIDI LEARN in the toolbar, saved in the project.</li>
       </ul>
       <h3>Board</h3>
       <ul>
@@ -114,6 +104,28 @@
         <li><strong>Showcase</strong>: a piece in seven scenes, from D minor to E minor and home again. Three <a href="nodes.html#node-stems">Stems</a> nodes play stems recorded by AudioBoard's own instruments, under Drone, Stormo, Sibyl, Quartz, Aether, Vesper, Automa, Orrery, MIDIcer and Colloid, through groups, four FX returns, tape and EQ.</li>
         <li><strong>Pulse Code</strong>: minimal and almost techno, clicks, sine blips and sub pulses in the manner of Alva Noto. It is played live by <a href="nodes.html#node-nullpunkt">Nullpunkt</a>, Fjord's sequencer, Orrery → Pops 66, pure sines on Quartz, Stormo and Aether, with scenes that change the patterns as well as the mix.</li>
         <li><strong>Projects keep their audio beside them.</strong> Stems' files in the project's folder are saved by a relative path, so a project folder can be moved or shared whole.</li>
+      </ul>
+    </section>
+
+    <section id="v0.1.5">
+      <h2>v0.1.5 <span class="dim" style="font-size: .6em">2026-12-12</span></h2>
+      <figure>
+        <img src="assets/shots/mixconsole-1x.png" srcset="assets/shots/mixconsole-1x.png 1880w, assets/shots/mixconsole.png 3760w" sizes="(max-width: 900px) 100vw, 820px" width="1880" height="790" loading="lazy" alt="The MixConsole with channel strips, FX returns, groups, send masters and the main strip." data-zoom="assets/shots/mixconsole.png" data-title="MixConsole">
+        <figcaption>The new MixConsole</figcaption>
+      </figure>
+      <h3>Mixer</h3>
+      <ul>
+        <li><strong>Channels.</strong> Rebuilt in the manner of Cubase's and Logic's mixers. Add channels as you go (1–24) with + and −. Each has trim, polarity, pan, mute, solo and an editable name.</li>
+        <li><strong>Sends and returns.</strong> Four FX sends (A–D), each pre or post fader, with send masters and output ports. Four FX returns, so an effect can be patched send → effect → return on the same mixer.</li>
+        <li><strong>Groups and routing.</strong> Four groups. Every channel, return and group goes to the main mix, a group, or an output pair of the interface. The master gained MONO.</li>
+        <li><strong>MixConsole.</strong> DAW-style strips: dB-scaled faders, stereo meters with clip lights, level and peak readouts, coloured name plates. In a window of its own, or <strong>docked under the board</strong> in the node and track views, with a tab for each docked Mixer.</li>
+        <li><strong>The card.</strong> Redrawn on the canvas: channel rows with pan, four send knobs, fader, meter and route tag, then the FX section and the master row.</li>
+      </ul>
+      <h3>Audio, nodes and controls</h3>
+      <ul>
+        <li><strong>Multi-channel interfaces.</strong> Up to 64 outputs (32 pairs) and 32 inputs. Mixer channels, sends, returns and groups can each play on outputs of their own.</li>
+        <li><strong><a href="nodes.html#node-metronome">Metronome</a></strong>, a new source. It follows the transport with an accented first beat and 1–4 subdivisions, in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own outputs for the headphones.</li>
+        <li><strong>MIDI learn</strong> on every knob, fader and button, from MIDI LEARN in the toolbar, saved in the project.</li>
       </ul>
       <h3>Performance</h3>
       <ul>

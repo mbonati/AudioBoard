@@ -2663,37 +2663,22 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
 - DRIVE, TONE, TIGHT (a high-pass before the curve), BIAS (even harmonics), MIX (parallel) and OUTPUT; CAB (a
   speaker's band) and AUTO GAIN (the level held as DRIVE rises).
 - The curve at 8× oversampling, for a clean top end even when clipped hard.
+- Its panel draws the curve as set, marks where the signal's peaks land on it, and says how many dB past the
+  knee they drive; a sine shows the sound before and after.
 
 **Mixer**
 
-- **Channels.** Rebuilt in the manner of Cubase's and Logic's mixers. The number of channels is set as you go
-  (1–24) with the + and − buttons. Each channel has trim, polarity, pan, mute, solo and an editable name.
-- **Sends and returns.** Four FX sends (A–D), each pre or post fader, with send masters and output ports.
-  Four FX returns, so an effect can be patched send → effect → return on the same mixer.
-- **Groups and routing.** Four groups. Every channel, return and group is routed to the main mix, a group, or
-  an output pair of the interface. The master gained MONO.
-- **MixConsole.** DAW-style strips: dB-scaled faders, stereo meters with clip lights, level and peak
-  readouts, coloured name plates. It opens in a window of its own, or docks under the board, in the node
-  view and the track view, with a tab for each docked Mixer.
 - **Names everywhere.** Channels, FX returns, groups and sends take a name typed on their plate, saved in the
   project; group names show in the routing tags and menus.
 - **Show in MixConsole.** A node that plays into a Mixer (directly or through effects) has a fader button in its
   header: it opens that MixConsole at its channel, which flashes. The other way, a click on the source's name
   at the top of a strip zooms the board onto that node.
-- **Faster to read.** The canvas card was redrawn: channel rows with pan, the four send knobs, fader, meter
-  and route tag, then an FX section and the master row.
 
-**Audio, nodes and controls**
+**Nodes**
 
-- **Multi-channel interfaces.** Up to 64 outputs (32 pairs) and 32 inputs. Mixer channels, sends, returns
-  and groups can each play on their own outputs.
-- **Metronome**, a new source node. It follows the transport, accents the first beat, and plays 1–4
-  subdivisions in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own
-  outputs for the headphones.
 - **MIDIcer in a key.** KEY and SCALE draw its melody from a scale (major, minor, the modes, pentatonics,
   blues, whole tone) or a chord (triads, sevenths, sus, add9, m9) in any key; DICE % gives its notes random
   probabilities, so not every note is equally likely.
-- **MIDI learn** on every knob, fader and button, from the toolbar's MIDI LEARN button, saved in the project.
 
 **Board**
 
@@ -2712,15 +2697,39 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
 **Demos**
 
 - **Two demos** shipped with the app (File → **Open Demo**).
-- **Showcase**: a piece in seven scenes, from
-  D minor to E minor and home again. Three Stems nodes play stems recorded by AudioBoard's own instruments,
-  under Drone, Stormo, Sibyl, Quartz, Aether, Vesper, Automa, Orrery, MIDIcer and Colloid, through groups,
-  four FX returns, tape and EQ.
+- **Showcase**: a piece in seven scenes, from D minor to E minor and home again. Three Stems nodes play stems
+  recorded by AudioBoard's own instruments, under Drone, Stormo, Sibyl, Quartz, Aether, Vesper, Automa,
+  Orrery, MIDIcer and Colloid, through groups, four FX returns, tape and EQ.
 - **Pulse Code**: minimal and almost techno, clicks, sine blips and sub pulses in the manner of Alva Noto. It is
   played live by Nullpunkt, Fjord's sequencer, Orrery → Pops 66, pure sines on Quartz, Stormo and Aether, with
   scenes that change the patterns as well as the mix.
 - **Projects keep their audio beside them.** Stems' files in the project's folder are saved by a relative
   path, so a project folder can be moved or shared whole.
+
+### v0.1.5 (2026-12-12)
+
+**Mixer**
+
+- **Channels.** Rebuilt in the manner of Cubase's and Logic's mixers. The number of channels is set as you go
+  (1–24) with the + and − buttons. Each channel has trim, polarity, pan, mute, solo and an editable name.
+- **Sends and returns.** Four FX sends (A–D), each pre or post fader, with send masters and output ports.
+  Four FX returns, so an effect can be patched send → effect → return on the same mixer.
+- **Groups and routing.** Four groups. Every channel, return and group is routed to the main mix, a group, or
+  an output pair of the interface. The master gained MONO.
+- **MixConsole.** DAW-style strips: dB-scaled faders, stereo meters with clip lights, level and peak
+  readouts, coloured name plates. It opens in a window of its own, or docks under the board, in the node
+  view and the track view, with a tab for each docked Mixer.
+- **Faster to read.** The canvas card was redrawn: channel rows with pan, the four send knobs, fader, meter
+  and route tag, then an FX section and the master row.
+
+**Audio, nodes and controls**
+
+- **Multi-channel interfaces.** Up to 64 outputs (32 pairs) and 32 inputs. Mixer channels, sends, returns
+  and groups can each play on their own outputs.
+- **Metronome**, a new source node. It follows the transport, accents the first beat, and plays 1–4
+  subdivisions in seven tones (click, beep, woodblock, cowbell, rim, hi-hat, clave). Route it to its own
+  outputs for the headphones.
+- **MIDI learn** on every knob, fader and button, from the toolbar's MIDI LEARN button, saved in the project.
 
 **Performance**
 
