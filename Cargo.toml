@@ -1,17 +1,19 @@
 [package]
 name = "audioboard"
-version = "0.1.5"
+version = "0.2.0"
 edition = "2024"
 
 # The node SDK and the UI Kit are their own crates (see README, "Node
 # plugins"); `plugins/` holds example node plugins built as dylibs. Plain
 # `cargo build`/`cargo test` work on the app alone; add `--workspace` for all.
 [workspace]
-members = ["crates/audioboard-node", "crates/audioboard-ui", "plugins/*"]
+members = ["crates/audioboard-node", "crates/audioboard-ui", "crates/audioboard-demix", "plugins/*"]
 
 [dependencies]
 audioboard-node = { path = "crates/audioboard-node" }
 audioboard-ui = { path = "crates/audioboard-ui" }
+# Offline stem separation (Demucs v4 through demucs.cpp), see that crate.
+audioboard-demix = { path = "crates/audioboard-demix" }
 cpal = "0.18.2"
 eframe = "0.37.0"
 egui = "0.37.0"
@@ -52,3 +54,7 @@ vst3-host = { path = "vendor/vst3-host" }
 inherits = "release"
 lto = "thin"
 codegen-units = 1
+
+# Encodes the demos' stems (demos/tools/showcase.rs); not part of the app.
+[dev-dependencies]
+mp3lame-encoder = "0.3"

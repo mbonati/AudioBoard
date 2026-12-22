@@ -29,7 +29,7 @@ pub const PROJECT_EXT: &str = "audioboard";
 const PRESET_EXT: &str = "abmodule";
 
 /// A whole patch.
-#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Project {
     format: String,
     version: u32,
@@ -230,6 +230,9 @@ enum KindData {
         /// The FX returns.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         returns: Vec<StripData>,
+        /// Names given to sends A–D.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        send_names: Vec<String>,
     },
     Module {
         module: String,
@@ -309,15 +312,19 @@ struct StripData {
     mute: bool,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     route: u32,
+    /// The name given to it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
 }
 
 impl StripData {
-    fn of(s: &BusStrip) -> Self {
+    fn of(s: &BusStrip, name: &str) -> Self {
         Self {
             fader: s.fader.get(),
             pan: s.pan.get(),
             mute: s.mute.load(Ordering::Relaxed),
             route: s.route.load(Ordering::Relaxed),
+            name: name.trim().to_owned(),
         }
     }
 
@@ -422,8 +429,13 @@ fn node_data(
                 } else {
                     Vec::new()
                 },
-                groups: p.groups.iter().map(StripData::of).collect(),
-                returns: p.returns.iter().map(StripData::of).collect(),
+                groups: p.groups.iter().zip(&m.bus_names.groups).map(|(s, n)| StripData::of(s, n)).collect(),
+                returns: p.returns.iter().zip(&m.bus_names.returns).map(|(s, n)| StripData::of(s, n)).collect(),
+                send_names: if m.bus_names.sends.iter().all(|n| n.trim().is_empty()) {
+                    Vec::new()
+                } else {
+                    m.bus_names.sends.iter().map(|n| n.trim().to_owned()).collect()
+                },
             }
         }
         NodeKind::Plugin(p) => KindData::Plugin {
@@ -620,6 +632,7 @@ fn instantiate(
                 send_routes,
                 groups,
                 returns,
+                send_names,
             } => {
                 let r = Ordering::Relaxed;
                 let console = console.map(|c| Console {
@@ -675,6 +688,15 @@ fn instantiate(
                 let id = graph.add_mixer_with(pos, Arc::new(p), console, audio);
                 if let Some(NodeKind::Mixer(m)) = graph.node_mut(id).map(|n| &mut n.kind) {
                     m.names = names;
+                    for (n, d) in m.bus_names.groups.iter_mut().zip(groups.iter()) {
+                        n.clone_from(&d.name);
+                    }
+                    for (n, d) in m.bus_names.returns.iter_mut().zip(returns.iter()) {
+                        n.clone_from(&d.name);
+                    }
+                    for (n, d) in m.bus_names.sends.iter_mut().zip(send_names.iter()) {
+                        n.clone_from(d);
+                    }
                 }
                 id
             }
@@ -853,18 +875,92 @@ pub fn insert_preset(
 // ---------------------------------------------------------------------------
 
 pub fn save_project(path: &Path, project: &Project) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(project).map_err(|e| e.to_string())?;
+    // Audio files beside the project (in its folder or below) are kept by
+    // a path relative to it, so the folder can move as a whole (the demos).
+    let mut project = project.clone();
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        rebase_tracks(&mut project, |t| {
+            Path::new(t)
+                .strip_prefix(dir)
+                .ok()
+                .and_then(|rel| rel.to_str())
+                .map(|rel| rel.replace('\\', "/"))
+        });
+    }
+    let json = serde_json::to_string_pretty(&project).map_err(|e| e.to_string())?;
     std::fs::write(path, json).map_err(|e| e.to_string())
 }
 
 pub fn load_project(path: &Path) -> Result<Project, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let project: Project =
+    let mut project: Project =
         serde_json::from_str(&text).map_err(|e| format!("not a valid project ({e})"))?;
     if project.format != FORMAT {
         return Err("not an AudioBoard project".to_owned());
     }
+    // Relative audio file paths are beside the project.
+    let dir = path.parent().unwrap_or(Path::new("."));
+    rebase_tracks(&mut project, |t| {
+        Path::new(t)
+            .is_relative()
+            .then(|| dir.join(t).to_string_lossy().into_owned())
+    });
     Ok(project)
+}
+
+/// Rewrites the audio file paths of the project's Stems nodes: `f` gives
+/// the new path, or None to keep it.
+fn rebase_tracks(project: &mut Project, f: impl Fn(&str) -> Option<String>) {
+    for node in &mut project.nodes {
+        if let KindData::Module { tracks, .. } = &mut node.kind {
+            for t in tracks.iter_mut() {
+                if let Some(new) = f(t) {
+                    *t = new;
+                }
+            }
+        }
+    }
+}
+
+/// The demo projects shipped with AudioBoard: each a folder of the demos
+/// folder holding a project (and its audio files), as (name, project).
+pub fn demos() -> Vec<(String, PathBuf)> {
+    let Some(dir) = demos_dir() else {
+        return Vec::new();
+    };
+    let mut list: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let folder = e.path();
+            let project = std::fs::read_dir(&folder)
+                .ok()?
+                .flatten()
+                .map(|f| f.path())
+                .find(|p| p.extension().is_some_and(|x| x == PROJECT_EXT))?;
+            let name = project.file_stem()?.to_string_lossy().into_owned();
+            Some((name, project))
+        })
+        .collect();
+    list.sort();
+    list
+}
+
+/// Where the demos are: in the app bundle's Resources (macOS), beside the
+/// executable (Linux, Windows), or in the source tree (a development build).
+pub fn demos_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let beside = exe.as_ref().and_then(|e| e.parent()).map(Path::to_path_buf);
+    [
+        beside.as_ref().map(|d| d.join("../Resources/demos")),
+        beside.as_ref().map(|d| d.join("demos")),
+        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("demos")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|d| d.is_dir())
 }
 
 /// Per-user application data folder.

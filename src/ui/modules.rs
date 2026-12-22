@@ -14,7 +14,7 @@ use super::widgets;
 use crate::audio::engine::NodeId;
 use crate::audio::midi::note_hz;
 use crate::audio::modules::{
-    ModuleDef, ModuleKind, ModuleParams, aether, arpeggiator, audio_in, automa, colloid, delay,
+    ModuleDef, ModuleKind, ModuleParams, aether, arpeggiator, audio_in, automa, cinder, colloid, delay,
     drone, equalizer, filter, fjord, frakture, granular, iris, larsen, looper, magma, metronome,
     midi_cc,
     midi_in, midi_note, midicer, nullpunkt, orrery, pingpong, pops, prism, random, resonator,
@@ -69,6 +69,9 @@ pub fn size(def: &ModuleDef) -> Vec2 {
     }
     if std::ptr::eq(def, &tape::DEF) {
         return super::tape::SIZE;
+    }
+    if std::ptr::eq(def, &cinder::DEF) {
+        return super::cinder::SIZE;
     }
     if std::ptr::eq(def, &nullpunkt::DEF) {
         return super::nullpunkt::SIZE;
@@ -286,6 +289,16 @@ pub fn draw(
         super::stems::draw(v, id, accent, m, outputs.first().copied().unwrap_or(false));
         return MapButton::default();
     }
+    if kind == ModuleKind::Cinder {
+        super::cinder::draw(
+            v,
+            id,
+            accent,
+            m,
+            (patched(0), outputs.first().copied().unwrap_or(false)),
+        );
+        return MapButton::default();
+    }
     if kind == ModuleKind::Tape {
         super::tape::draw(
             v,
@@ -464,6 +477,7 @@ pub fn draw(
         | ModuleKind::Fjord
         | ModuleKind::Splitter
         | ModuleKind::Tape
+        | ModuleKind::Cinder
         | ModuleKind::Nullpunkt
         | ModuleKind::Aether
         | ModuleKind::Larsen
@@ -709,7 +723,10 @@ fn readout(kind: ModuleKind, p: &ModuleParams, tempo: f32) -> (String, String) {
                 _ => format!("CV2 while held · {range}"),
             };
             let lock = if on(data::LOCK) { " · locked" } else { "" };
-            (main, format!("{what}{lock}"))
+            let scale = midicer::scale_label(p)
+                .map(|l| format!("{l} · "))
+                .unwrap_or_default();
+            (main, format!("{scale}{what}{lock}"))
         }
         ModuleKind::Sequencer => {
             let step = p.viz[sequencer::STEP].get();
@@ -797,6 +814,7 @@ fn readout(kind: ModuleKind, p: &ModuleParams, tempo: f32) -> (String, String) {
         ModuleKind::Fjord => super::fjord::readout(p),
         ModuleKind::Splitter => super::splitter::readout(p),
         ModuleKind::Tape => super::tape::readout(p),
+        ModuleKind::Cinder => super::cinder::readout(p),
         ModuleKind::Nullpunkt => super::nullpunkt::readout(p),
         ModuleKind::Aether => super::aether::readout(p),
         ModuleKind::Larsen => super::larsen::readout(p),
@@ -1462,6 +1480,7 @@ fn midicer_display(v: &NodeView, id: NodeId, s: &Screen, p: &ModuleParams) {
         let i = (((pos.x - faders.left()) / col_w).max(0.0) as usize).min(11);
         let value = ((bars.bottom() - pos.y) / bars.height()).clamp(0.0, 1.0);
         p.data[data::WEIGHTS + i].set(if value < 0.04 { 0.0 } else { value });
+        midicer::faders_moved(p);
     }
 
     let current = p.viz[midicer::CURRENT].get();
@@ -1640,6 +1659,91 @@ fn midicer_controls(v: &NodeView, id: NodeId, p: &ModuleParams, accent: Color32,
     egui::Popup::menu(&setup)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| midicer_setup(ui, p));
+
+    // The key and the scale or chord the faders are drawn from.
+    let (key, scale) = midicer::key_scale(p);
+    let key_button = widgets::toggle(
+        v.ui,
+        v.painter,
+        Id::unique(("midicer", id, "KEY")),
+        slot(2, 0),
+        &format!("KEY {} ▾", midicer::KEY_NAMES[key]),
+        false,
+        accent,
+        z,
+    )
+    .on_hover_text("The key the scale or chord starts from");
+    egui::Popup::menu(&key_button).show(|ui| {
+        ui.set_width(150.0);
+        egui::Grid::new(("midicer_keys", id)).show(ui, |ui| {
+            for (k, name) in midicer::KEY_NAMES.iter().enumerate() {
+                if ui.selectable_label(k == key, *name).clicked() {
+                    midicer::set_scale(p, k, scale);
+                    ui.close();
+                }
+                if k % 4 == 3 {
+                    ui.end_row();
+                }
+            }
+        });
+    });
+    let wide = slot(2, 1).union(slot(2, 2));
+    let label = match midicer::SCALES[scale].symbol {
+        Some(symbol) => format!("CHORD {} ▾", if symbol.is_empty() { "MAJ" } else { symbol }),
+        None if scale == 0 => "SCALE FREE ▾".to_owned(),
+        None => format!("{} ▾", midicer::SCALES[scale].name.to_uppercase()),
+    };
+    let scale_button = widgets::toggle(
+        v.ui,
+        v.painter,
+        Id::unique(("midicer", id, "SCALE")),
+        wide,
+        &label,
+        scale > 0,
+        accent,
+        z,
+    )
+    .on_hover_text(
+        "Draw the melody from a scale or a chord in KEY: its notes get the faders,\nthe others are off. FREE: the faders as you draw them",
+    );
+    egui::Popup::menu(&scale_button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(170.0);
+            let pick = |ui: &mut egui::Ui, i: usize| {
+                if ui
+                    .selectable_label(i == scale, midicer::SCALES[i].name)
+                    .clicked()
+                {
+                    midicer::set_scale(p, key, i);
+                    ui.close();
+                }
+            };
+            pick(ui, 0);
+            let heading = |ui: &mut egui::Ui, text: &str| {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(text).size(9.5).color(theme::TEXT_FAINT));
+            };
+            heading(ui, "SCALES");
+            for i in (1..midicer::SCALES.len()).filter(|&i| midicer::SCALES[i].symbol.is_none()) {
+                pick(ui, i);
+            }
+            heading(ui, "CHORDS");
+            for i in (1..midicer::SCALES.len()).filter(|&i| midicer::SCALES[i].symbol.is_some()) {
+                pick(ui, i);
+            }
+        });
+    if button(
+        2,
+        3,
+        "DICE %",
+        false,
+        "Random probabilities for the notes of the scale or chord\n(FREE: for the notes switched on): some come up more often than others",
+    )
+    .clicked()
+    {
+        midicer::dice_weights(p, (now * 1e6) as u32);
+    }
 }
 
 /// The settings meloDICER keeps in its edit menu.

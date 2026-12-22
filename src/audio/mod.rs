@@ -6,6 +6,7 @@ pub mod engine;
 pub mod export;
 pub mod fastmath;
 pub mod input;
+pub mod loudness;
 pub mod midi;
 pub mod modules;
 pub mod node_plugin;

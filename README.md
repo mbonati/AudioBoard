@@ -10,6 +10,11 @@ track's chain of devices in a row (see Track view).
 
 **New in this version:**
 
+- **Split a song into stems, offline.** [Stems](#sources) separates a track into vocals, drums, bass, guitar,
+  keys and the rest with the Hybrid Transformer Demucs models, run on your computer: nothing is uploaded.
+  Choose the stems and the quality (up to Demucs' fine-tuned models with several passes), follow the
+  progress step by step, and get the stems as new tracks, normalized to a peak or a loudness (LUFS) if you
+  like. The stems always add up to the original.
 - **A mixer like a DAW's.** The [Mixer](#output) grows from 1 to 24 channels as you need them. Each channel has
   trim, polarity, four FX sends (pre or post fader), and routing to the main mix, to one of four groups, or
   straight to an output pair of its own on a multi-channel interface. There are FX returns, groups, a mono
@@ -43,6 +48,14 @@ cargo run --profile dist
 On launch an ambient demo patch opens, stopped: press **Start** in the toolbar (or Space) to hear it. The patch: a **Drone** (a chord of fifths on A1) goes into a **Filter** whose
 cutoff is slowly moved by a **Random**; the filter feeds a **Reverb** with a touch of shimmer and, an octave
 up, a **Granular** cloud that ends in a tape **Delay**. Everything flows into the **Mixer**.
+
+For the whole range, open the **Showcase** demo (File menu → **Open Demo** → Showcase) and press Start: a
+piece of just over three minutes, in seven scenes and 27 nodes. Its stems were played by AudioBoard's own
+instruments, and live nodes play over them: Drone, Stormo, Sibyl, Quartz, Aether, Vesper, Automa, Orrery, MIDIcer, Colloid,
+Frakture and more, through a mixer with groups and FX returns. Halfway through, its song moves to E minor.
+**Pulse Code** is the other side: minimal, almost techno, clicks and sine blips in the manner of Alva Noto,
+played live by Nullpunkt, Fjord's sequencer, Orrery and the rest, with no audio files (see
+[demos/README.md](demos/README.md)).
 
 Every cable is stereo; mono sources write the same signal to both channels.
 
@@ -628,14 +641,51 @@ colour.
   tempo to the selected track's, **ALIGN** moves the track so its first beat falls on bar 1.
 - **Scene slices.** The strip under the ruler ties parts of the timeline to the song's scenes (see Song Mode):
   drag on it to cut a **slice** (up to 16; it goes to the first scene without one, in that scene's colour),
-  drag its edges or body to change it, right-click it to pick its scene, put the cycle on it or delete it. A
-  scene plays one slice. Whenever the song recalls a scene (a step coming in, or a scene's pad clicked), its
+  drag its edges or body to change it. The **▾** after its scene's name (or a right-click) moves it to another
+  scene, to none, puts the cycle on it or deletes it; **×** (shown under the pointer) or **Del** deletes it, and
+  a right-click on the empty strip deletes them all. A scene plays one slice: moving a slice to a scene that
+  has one swaps the two. Whenever the song recalls a scene (a step coming in, or a scene's pad clicked), its
   slice plays from its start on that very beat, cycling for as long as the scene lasts; a scene without a slice
   is silent (unless the node has no slices at all, then it plays as set). Click a slice to recall its scene.
   The header shows the scene followed; **FREE** lets go of it, back to the timeline (so does switching the song
   off). With **SYNC**, Start plays the slice of the start step's scene from its start.
 - **View.** − + and **FIT** zoom; the strip at the bottom shows the whole timeline, drag it to scroll.
   **FOLLOW** pages the view along with the playhead.
+- **SPLIT: stems from a track, offline.** Select a track and click **SPLIT** (or right-click its header →
+  **Split into stems…**). The window asks:
+  - **Stems**: Vocals, Drums, Bass, Guitar, Keys (piano and keyboards) and **Other**, everything the others
+    leave (the track minus their sum): with Vocals and Other you get a vocal and an instrumental, with all
+    six the full set. The stems always add up to the original track, exactly. Presets: All, Vocals +
+    instrumental, Rhythm section. Each stem becomes a track, so they need as many free tracks.
+  - **Quality**: **Fast** (Demucs' 6-source model, one pass), **High** (a fine-tuned model each for vocals,
+    drums and bass, Demucs' best, plus the 6-source model for guitar and keys) or **Best** (as High, three
+    passes per model at different time shifts, averaged: a little cleaner, three times as long). The window
+    estimates the time. On an Intel i7 laptop (6 cores) a 4-minute song takes about 4–5 minutes at Fast and
+    four times that at High; Apple Silicon is quicker. (The engine's kernels are rewritten for speed, about
+    four times faster than demucs.cpp's own.)
+  - **Normalize**: off, to a **peak** (true peak, dBTP) or to a **loudness** (integrated LUFS, EBU R128,
+    with the true peak held at −1 dBTP; −14, −16 and −23 at a click). **Keep the balance** applies one gain
+    to every stem (the one that brings their sum, the mix, to the target), so they still add up to the mix;
+    without it, each stem is normalized on its own.
+  - **Files**: WAV 32-bit float or 24-bit, at the track's sample rate, in a "‹name› Stems" folder beside
+    its file; and whether to mute the original track once the stems are in.
+
+  **Split** starts it in the background. The window shows the overall percentage, the step under way, the
+  time elapsed and an estimate of what is left; a map of the track, cut into the parts the cores separate
+  side by side, each part lighting up as far as its core has gone; the stems as chips that light up as each
+  is known; and the steps (preparing, loading each model, separating, building the stems, normalizing,
+  writing) with a tick for each one done. The track being split shows the same parts over its own waveform,
+  veiled until they are separated, and **SPLIT** shows the percentage. Drag the window by its title anywhere
+  on the board; close it and the work goes on (click the track or SPLIT to look again); **Cancel the
+  separation** stops it. When done, the stems come
+  in as tracks in their colours (vocals pink, drums yellow, bass blue, guitar orange, keys purple, other
+  grey), at the original track's place on the timeline. Separation needs the model files, installed once
+  with `scripts/fetch-stem-models.sh` (the only step that goes online; see
+  [audioboard-demix](crates/audioboard-demix/README.md)); without them the window says what is missing and
+  opens the models folder.
+- **Normalize a track.** Right-click a track's header → **Normalize**: to −1 or −0.1 dBTP, or to −14, −16 or
+  −23 LUFS. It writes a normalized copy ("‹name› (normalized).wav", 32-bit float) beside the file and swaps
+  the track to it, keeping its settings; the original file stays as it was.
 
 **Metronome**: a click that follows the board's transport, silent while it is stopped. The bar's first beat is
 accented (the **ACCENT** switch), and **SUBDIV** adds 2, 3 or 4 softer ticks per beat (**SUB LVL** sets their
@@ -1012,6 +1062,44 @@ FULL adds the switches, every knob and the tape time.
 
 The dry signal is lined up with the tape's latency, so MIX doesn't comb.
 
+**Cinder**: distortion and saturation, from a breath of warmth to a sputtering fuzz. It is voiced after the
+classic stompboxes, overdrive, distortion and fuzz, but made for anything: guitar and bass, vocals, drums, synths,
+a bus. Five characters, each with its own gain range, a voicing before the curve and a curve:
+
+- **WARM**: a soft, symmetric tanh, up to 24 dB into it: tape-like glue for vocals, drums and buses.
+- **TUBE**: a triode's uneven curve (one side flattens slowly, the other stops sooner): even harmonics and a
+  gentle squeeze, with a rounder top.
+- **DRIVE**: an overdrive. A mid hump (+8 dB around 720 Hz, the lows thinned) into soft diodes, with the clean
+  note kept under the clipped one, so chords stay readable.
+- **DIST**: hard clipping after an op-amp's gain, up to 48 dB: tight and biting.
+- **FUZZ**: a starved transistor, lopsided and nearly square, up to 56 dB. BIAS up opens a gate, so quiet notes
+  and decays sputter.
+
+The knobs:
+
+- **DRIVE**: how hard into the curve, shown in dB of gain.
+- **TONE**: after the curve, the character's top cut swept an octave and a half either way; the bright side
+  adds presence.
+- **TIGHT**: a 24 dB/octave high-pass before the curve (off, or 20 Hz–1 kHz): less mud and flub on low notes,
+  the classic trick for tight rhythm parts, and for vocals that shouldn't distort their breath.
+- **BIAS**: shifts the curve off centre, for even harmonics (the DC this makes is taken out). On FUZZ, up also
+  gates.
+- **MIX**: dry against distorted, for parallel saturation. The dry signal goes through the same oversampling
+  filters, so the two line up to the sample.
+- **OUTPUT**: −24 to +12 dB.
+
+**CAB** adds a guitar speaker's band after the curve (lows under 90 Hz and fizz over 5 kHz gone, a thump, a
+dip, a bark). **AUTO GAIN** (on by default) keeps a −12 dBFS signal within a few dB of its level whatever DRIVE and
+the voicing do, so DRIVE changes the colour more than the loudness.
+
+The curve runs at 8× the rate (three half-band stages, 63, 31 and 19 taps), so even a hard-clipped 5 kHz note
+keeps its aliases more than 40 dB down. The curves are algebraic (square roots and a Padé tanh), so a stereo
+Cinder costs about twice a Tape.
+
+The panel draws the curve as it stands, in its own range, with dots where the signal's peaks reach on it,
+orange once past the knee and with how far past it. Beside it, a sine at the input's level goes through, before
+and after.
+
 **Delay**: stereo tape echo up to 2 s. TIME (changes glide, like tape), FEEDBACK,
 TONE (darkens the repeats), WOW (wow & flutter), PING (ping-pong), MIX. **SYNC** locks the time to the
 global tempo: DIV picks the note value (1/32 to 1/1, with dotted "D" and triplet "T" values, up to 4 s) and
@@ -1124,6 +1212,15 @@ your settings, so it is played like an instrument.
 - *Melody*: **LOW** and **HIGH** set the note range; the display has a probability fader for each semitone
   (click or drag; at the bottom it is off). Each note in the range plays as often as its semitone's fader
   says; a fader lights while its note plays.
+- **KEY** and **SCALE** draw the faders from a scale or a chord in a key: the scale's notes fully up, the
+  others off. Scales: major, minor, harmonic and melodic minor, the modes (Dorian, Phrygian, Lydian,
+  Mixolydian, Locrian), major and minor pentatonic, blues, whole tone. Chords: major, minor, dim, aug, sus2,
+  sus4, maj7, 7, m7, m7♭5, dim7, add9, m9. The display shows it ("D dorian", "Am7"). Lower a fader to make a
+  note of the scale rarer; switching a note on outside it, or one of its notes off, turns SCALE back to
+  **FREE** (the faders as drawn). The board's KEY still transposes what it plays.
+- **DICE %** gives each note of the scale or chord a random probability (10–100%), so some come up more
+  often than others; click again for new ones. The scale stays chosen and the notes outside it stay off. In
+  FREE it dices the notes switched on (all twelve if none is).
 - **DICE R / DICE M** keep a set of random values for the rhythm / melody, so the pattern repeats; click
   again for new values. **LIVE R / LIVE M** draw new values all the time (no repeats); DICE brings the kept
   values back. With separate sections, the rhythm can repeat while the melody keeps changing, or vice versa.
@@ -1492,7 +1589,9 @@ compact card on the canvas. **MIXCONSOLE** opens it in a window of its own, with
 - pan, M and S;
 - a long fader on a dB scale, with stereo meters and clip lights;
 - the level and peak readouts;
-- a coloured name plate: click a channel's name to type a new one.
+- a coloured name plate: click it to type a name, on channels, FX returns, groups and sends alike (empty
+  shows the usual one: the source, RET A, GROUP 1, SEND A). A group's name also shows in the routing tags
+  and menus ("Group 1 · Drums").
 
 Every control there behaves as it does on the card: drag it, double-click to reset, and MIDI learn works in
 the window too. The mixer's settings, names included, are saved with the project.
@@ -1713,7 +1812,7 @@ Gain staging follows a DAW's:
 |--------|---------|
 | Switch between the node view and the track view | V, or the two buttons right of the project name (see Track view) |
 | Show / hide the song (scenes and steps) | S, or the SONG chip in the toolbar (see Song Mode) |
-| Play a step of the song next | 1–9, or ← / → for the step before or after (see Song Mode) |
+| Play a step of the song next | 1–9, or ← / → for the step before or after (see Song Mode); with one node selected on the board, the arrows walk the patch instead |
 | Add a node or a library module | drag it from the palette onto the canvas (or click it), or right-click the canvas |
 | Connect | drag from a port to the opposite kind (output → input or vice versa) |
 | Reconnect / unplug a cable | drag it away from the input it is plugged into |
@@ -1725,6 +1824,8 @@ Gain staging follows a DAW's:
 | Move / delete / duplicate the selection | drag a selected node / Del / Cmd+D (inner cables are copied) |
 | Delete a node | the × in its header, Del, or right-click → Delete: AudioBoard asks first (Enter deletes, Esc cancels), since deleting can't be undone |
 | Make a module from the selection | **Make module** on the selection bar, Cmd+G, or right-click → Make module |
+| Walk the patch | with one node selected, → zooms onto the node it feeds, ← onto the one feeding it (by port, then top to bottom); Z goes back |
+| Rename a node | Enter or F2 with the node selected, or right-click → Rename…: the name of this instance ("Hall" for a Reverb); its kind stays the same, and the name is saved |
 | Rename a module | Enter or F2 with the module selected, or right-click → Rename… (Enter confirms, Esc cancels) |
 | Dissolve a module | Cmd+Shift+G, the × in the module's header, or right-click → Ungroup |
 | Collapse / expand a node or a module | arrow in the header, double-click the title, the C key, or right-click → Collapse |
@@ -1742,6 +1843,8 @@ Gain staging follows a DAW's:
 | Record / stop recording | REC in the toolbar, or R; stopping opens the export (see Recording and export) |
 | Tempo | drag the BPM field, click it to type, TAP or T to tap it |
 | Bind a MIDI controller to a control | **MIDI LEARN** in the toolbar, click the control, move the controller; ⌫ removes, Esc ends (see MIDI learn) |
+| Find a channel's node | in the MixConsole, click the source's name above a channel's (or FX return's) routing slot: the board switches to the node view, zooms onto that node and selects it |
+| Find a node's channel | the fader button in the header of a node that plays into a Mixer (or right-click → Show in MixConsole): opens that MixConsole, brings the channel into view and flashes it |
 | Open a Mixer's MixConsole | **MIXCONSOLE** on the Mixer; **Dock** / **Undock** in its toolbar moves it under the board (a tab per Mixer) or to a window |
 | Show / hide the oscilloscope and spectrum | panel button in the toolbar |
 
@@ -1894,7 +1997,9 @@ of stems follows the song, Intro, Verse, Chorus…, each part landing on its ste
   **SAVE** keeps those changes in it (they are not kept by themselves: recalling another scene, or the song
   moving on, sets the board to that one).
 - Right-click a pad to recall it, keep the board in it, add it to the song, rename it (or double-click it),
-  duplicate it, give it a colour, or delete it (with the steps that play it).
+  duplicate it, move it earlier or later, give it a colour, or delete it (with the steps that play it).
+- Drag a pad among the others to reorder the scenes (a line shows where it goes); the steps keep playing the
+  same scenes.
 - **NODES ▾** in the dock's header lists the nodes: untick one and the scenes leave it alone, to play it by
   hand (the master fader, a filter you ride); tick or untick **KEY** to choose which nodes follow the key.
 
@@ -2025,6 +2130,12 @@ cables and modules, the view in use and the track view's layout (written only on
 used), the song (only once used), the board's stickers and background (images inside, base64) and Splitter's samples (16-bit
 PCM inside, base64); parameters are saved by
 name, built-in modules by name and plugin nodes by their stable id. The demo patch always opens on launch.
+Audio files a project plays (Stems' tracks) are kept by their path; those in the project's folder or below
+are kept relative to it, so the folder can be moved or shared as a whole.
+
+**Demos.** The File menu's **Open Demo** lists the projects shipped with AudioBoard (the `demos` folder,
+inside the app on macOS and beside the executable elsewhere). A demo opens unsaved, under its name; Save
+as… keeps a copy of your own.
 
 **Module library.** Right-click a module's header → **Save to library** saves it under its name (if it
 already exists, it asks whether to replace it). Saved modules appear in the **Library** section of the
@@ -2187,7 +2298,14 @@ crates/
 ├── audioboard-node/src/   the node SDK: def (NodeDef, Params, Descriptor, Panel), node (Node, Init, Io,
 │                          Shared), buffer (BLOCK, Buf, MidiBuf, ProcessCtx), param (ParamSpec, Taper, Unit,
 │                          AtomicF32, formatting), dsp, fastmath, abi (the C ABI, export_nodes!)
-└── audioboard-ui/src/     the UI Kit: theme, view (NodeView), widgets, controls, card, display, panel
+├── audioboard-ui/src/     the UI Kit: theme, view (NodeView), widgets, controls, card, display, panel
+└── audioboard-demix/      offline stem separation: Demucs v4 through the vendored demucs.cpp and Eigen
+                           (C++17, built by build.rs at -O3), a C shim, Model::load / separate on threads
+demos/
+├── Showcase/              the Showcase demo: the project and its stems (shipped with the app)
+├── Pulse Code/            the Pulse Code demo (live only, no audio files)
+└── tools/                 their generators, run as ignored tests: showcase.rs (score, stems, board, song),
+                           pulse_code.rs (board, patterns, scenes, song)
 plugins/
 ├── README.md              writing, building, testing and distributing a node plugin, step by step
 └── example-nodes/         an example plugin library (cdylib): glass, haze, pulse
@@ -2236,6 +2354,9 @@ src/
 │   │   ├── fjord/      voice (tone, noise and click, gates, sweeps, bend, punch, the tone's ADSRs, held notes,
 │   │   │               the channel), bank (the factory programs), trigger (the Trig inputs: scan, mask,
 │   │   │               falling threshold), alea (the dice: sounds bred from the bank, grooves by role)
+│   │   ├── stems.rs    Stems: tracks (files read in the background), transport, cycle, scene slices
+│   │   ├── stems/      tempo (beat detection), split (SPLIT: the models per quality, passes, the Other
+│   │   │               remainder, normalizing, the files, progress and cancel; normalizing a track)
 │   │   ├── splitter.rs Splitter: the slices' settings, the six animation modes on the grid, MIDI in (notes,
 │   │   │               LEARN, CHROMA) and out, ratchets, the voices and their mix
 │   │   ├── splitter/   voice (straight and granular playback, envelope, crusher), atoms (the eight built-in
@@ -2268,7 +2389,8 @@ src/
 │   │   │               forward, reversed or by random slices, launching and following scenes, MIDI control
 │   │   ├── looper/     clock (following a MIDI clock: ticks, Start, Stop, Continue, song position)
 │   │   ├── tape.rs     Tape: record EQ, magnetic curve, transport (wow, flutter, stop/start), playback head
-│   │   ├── oversample.rs 2× oversampling (half-band FIR) shared by Magma, Tape, Aether and Prism
+│   │   ├── cinder.rs   Cinder: distortion and saturation, five characters, the curve at 8×
+│   │   ├── oversample.rs 2× oversampling (half-band FIR) shared by Magma, Tape, Aether, Prism and Cinder
 │   │   ├── steps.rs step grid on the global tempo, outgoing notes, held keys
 │   │   └── mod.rs  ModuleKind (built-ins, and Ext for plugin nodes), their descriptions (the SDK's NodeDef),
 │   │               ModuleParams (the SDK's Params with the kind), the shared DSP helpers from the SDK
@@ -2291,6 +2413,8 @@ src/
 │   │               PCM in base64, handed to the audio thread without locking it
 │   ├── record.rs   recording the output: a lock-free tap on the audio thread, a writer thread, takes
 │   ├── export.rs   takes to WAV/AIFF (written here), FLAC/ALAC/AAC (afconvert), MP3 (ffmpeg or lame)
+│   ├── loudness.rs peak, true peak (4× oversampled) and integrated loudness (BS.1770 / EBU R128),
+│   │               normalization targets, a windowed-sinc resampler, WAV writing (float and 24-bit)
 │   ├── device.rs   the audio setup (devices by id, channel pair, rate, buffer), listing what the system offers
 │   ├── input.rs    the audio input: a lock-free ring from the input device to the engine, with a cushion
 │   │               against drift between the two devices' clocks
@@ -2327,6 +2451,7 @@ src/
 │   │               dynamics, Spectrum Grab, EQ Match, Sketch, piano), the band strip, the bottom bar
 │   ├── magma.rs    the Magma panel: display and dots, filter controls, sources and slots (drag & drop)
 │   ├── tape.rs     the Tape panel: the sketched deck (reels, tape, head, needles, keys), COMPACT / FULL
+│   ├── cinder.rs   the Cinder panel: the characters, the curve with the signal's peaks, a sine through it
 │   ├── nullpunkt.rs the Nullpunkt panel: editable lanes, randomize, presets, knob groups
 │   ├── aether.rs   the Aether panel: the fractal flower, the partials' aurora, the motion strip, knob groups
 │   ├── larsen.rs   the Larsen panel: the loop's field (spectrum, filter band, harmonics, BODY's resonances),
@@ -2354,6 +2479,8 @@ src/
 │   ├── board.rs    background presets and image, stickers on the canvas (drawing, moving, handles, menu,
 │   │               dropped files, textures), the built-in designs, the Stickers and Background submenus
 │   ├── pops.rs     the Pops 66 panel: MACHINE, MIXER and EDITOR detail levels (the node resizes), waveform preview
+│   ├── stems.rs    the Stems panel: transport, ruler, slices, track headers and lanes, SPLIT, the track menu
+│   ├── stems_split.rs the SPLIT window: stems, quality, normalize, files; the steps' progress; the result
 │   ├── splitter.rs the Splitter panel: LOAD, CUT, VIEW, DICE; the display (the source, its slices, playheads
 │   │               and grains; cutting and moving slices), the slice keys; pages SLICE (SOUND, STUTTER,
 │   │               CRUSH, GRAINS, each drawn), SEQUENCE (the modes, the lane, PROB bars, Euclidean rings),
@@ -2422,7 +2549,7 @@ modes, toggle) and a `Processor`, an entry in `ModuleKind` and, in `ui/modules.r
 A node that should ship on its own is a plugin instead (see [Writing nodes](#writing-nodes-sdk-plugins-and-ui-kit)):
 it needs no change to the app.
 The panel (ports, selector, knobs) is generated from the definition; Frakture, too large for the generic
-panel, draws its own (`ui/frakture.rs`), and so do the Equalizer (`ui/equalizer.rs`), Prism (`ui/prism.rs`), Magma (`ui/magma.rs`), Tape (`ui/tape.rs`), Nullpunkt (`ui/nullpunkt.rs`), Aether (`ui/aether.rs`), Larsen (`ui/larsen.rs`), Vesper (`ui/vesper.rs`), the MIDI Looper (`ui/looper.rs`), Automa (`ui/automa.rs`), Colloid (`ui/colloid.rs`), Orrery (`ui/orrery.rs`), Sibyl (`ui/sibyl.rs`), Quartz (`ui/quartz.rs`), Stormo (`ui/stormo.rs`), Fjord (`ui/fjord.rs`), Splitter (`ui/splitter.rs`), Iris (`ui/iris.rs`, sized by the user) and Pops 66
+panel, draws its own (`ui/frakture.rs`), and so do the Equalizer (`ui/equalizer.rs`), Prism (`ui/prism.rs`), Magma (`ui/magma.rs`), Tape (`ui/tape.rs`), Cinder (`ui/cinder.rs`), Nullpunkt (`ui/nullpunkt.rs`), Aether (`ui/aether.rs`), Larsen (`ui/larsen.rs`), Vesper (`ui/vesper.rs`), the MIDI Looper (`ui/looper.rs`), Automa (`ui/automa.rs`), Colloid (`ui/colloid.rs`), Orrery (`ui/orrery.rs`), Sibyl (`ui/sibyl.rs`), Quartz (`ui/quartz.rs`), Stormo (`ui/stormo.rs`), Fjord (`ui/fjord.rs`), Splitter (`ui/splitter.rs`), Iris (`ui/iris.rs`, sized by the user) and Pops 66
 (`ui/pops.rs`; its size, like Fjord's and Iris's, follows its settings through `modules::size_of`). Frakture's hexagon runs on the audio thread, block by block: the panel
 hands it the mouse through the module's display values, so paths keep time even when the window doesn't
 redraw.
@@ -2445,6 +2572,23 @@ and saving and restoring that patch is a test of its own, not run by default:
 
 ```bash
 cargo test example_plugin_builds_loads_and_plays -- --ignored
+```
+
+The demos are made by ignored tests (Showcase: its stems, then its board and song; Pulse Code:
+`make_pulse_code`), see
+[demos/README.md](demos/README.md):
+
+```bash
+cargo test --release --bin audioboard make_showcase -- --ignored --nocapture --exact tests::showcase::make_showcase
+```
+
+Stem separation on real music needs the models (`scripts/fetch-stem-models.sh`), so it is a test of its
+own: it mixes 30 s of the Showcase demo's drums, bass and keys, splits the mix (`SPLIT_QUALITY=fast`, `high`
+or `best`), prints each stem's SDR against the part it came from and checks that the stems add up to the
+mix:
+
+```bash
+SPLIT_QUALITY=high cargo test --release separates_a_real_mix -- --ignored --nocapture
 ```
 
 Loading and playing real Audio Units (Apple's, always installed, and a few others found on the Mac) is a
@@ -2484,7 +2628,85 @@ two renders compare equal byte for byte.
 
 Downloads for each version are on the [Releases page](https://github.com/mbonati/AudioBoard/releases).
 
-### Unreleased
+### Unreleased (v0.2.0)
+
+**Stems: split a song into stems, offline**
+
+- **SPLIT** separates a Stems track into vocals, drums, bass, guitar, keys and other, with Meta's Hybrid
+  Transformer Demucs (v4) run on the CPU through demucs.cpp, compiled into the app: no server, no upload, no
+  Python. Choose the stems (or a preset: all, vocals + instrumental, rhythm section) and the quality:
+  **Fast** (the 6-source model), **High** (the fine-tuned vocals, drums and bass models, Demucs' best) or
+  **Best** (High with three time-shifted passes averaged). The song is cut into a chunk per core, each with
+  overlapping context, so separation uses the whole processor.
+- **Four times faster than demucs.cpp.** Its convolutions, norms, attention and activations are rewritten to
+  walk memory in order and skip upstream's copies (one segment: 22 s instead of 87 s on an i7 core); checked
+  against the original kernels for every shape the models use.
+- **Stems that add up.** *Other* is the track minus the stems chosen, so the stems played together null
+  against the original, at its own sample rate; they come back at that rate and in its channels.
+- **Progress you can follow.** The window shows the percentage, the time left, a map of the song with each
+  core's part lighting up as it goes, the stems lighting up as they are known, and the steps; the track shows
+  its parts unveiled over its own waveform and SPLIT shows the percentage. The window can be dragged anywhere
+  on the board; the work runs in the background and can be cancelled.
+- **Normalization.** The stems can be normalized to a true peak (dBTP) or an integrated loudness (LUFS, EBU
+  R128, true peak held at −1 dBTP), each on its own or all by one gain so they keep their balance. A track's
+  menu also normalizes any track (−1 or −0.1 dBTP, −14, −16 or −23 LUFS) into a copy beside its file.
+- **Files.** WAV 32-bit float or 24-bit, in a "‹name› Stems" folder beside the track; they come in as tracks
+  in their colours, at the track's place on the timeline, the original muted if you like.
+- **The models** (55–305 MB) are installed once with `scripts/fetch-stem-models.sh`, checked against their
+  SHA-256; `scripts/package.sh` bundles them when a `models/` folder is present. See
+  [audioboard-demix](crates/audioboard-demix/README.md).
+
+**Cinder, a new effect: distortion and saturation**
+
+- Guitar-style drive voiced for anything: WARM (tape-like glue), TUBE (even harmonics), DRIVE (an overdrive's
+  mid hump, the clean note kept), DIST (hard and tight) and FUZZ (lopsided, gated with BIAS).
+- DRIVE, TONE, TIGHT (a high-pass before the curve), BIAS (even harmonics), MIX (parallel) and OUTPUT; CAB (a
+  speaker's band) and AUTO GAIN (the level held as DRIVE rises).
+- The curve at 8× oversampling, for a clean top end even when clipped hard.
+- Its panel draws the curve as set, marks where the signal's peaks land on it, and says how many dB past the
+  knee they drive; a sine shows the sound before and after.
+
+**Mixer**
+
+- **Names everywhere.** Channels, FX returns, groups and sends take a name typed on their plate, saved in the
+  project; group names show in the routing tags and menus.
+- **Show in MixConsole.** A node that plays into a Mixer (directly or through effects) has a fader button in its
+  header: it opens that MixConsole at its channel, which flashes. The other way, a click on the source's name
+  at the top of a strip zooms the board onto that node.
+
+**Nodes**
+
+- **MIDIcer in a key.** KEY and SCALE draw its melody from a scale (major, minor, the modes, pentatonics,
+  blues, whole tone) or a chord (triads, sevenths, sus, add9, m9) in any key; DICE % gives its notes random
+  probabilities, so not every note is equally likely.
+
+**Board**
+
+- **Rename nodes.** Any node on the board can get a name of its own (Enter, F2 or right-click → Rename…):
+  the instance is renamed, its kind stays the same.
+- **Walk the patch.** With one node selected, → zooms onto the node it feeds and ← onto the one feeding
+  it.
+
+**Song and scenes**
+
+- **Reorder the scenes.** In the Song dock, drag a scene's pad among the others (or right-click → Move
+  earlier / later); the steps keep playing the same scenes.
+- **Stems slices, easier to change.** A slice's ▾ moves it to another scene (two slices swap scenes), × or
+  Del deletes it, and the strip's menu deletes them all.
+
+**Demos**
+
+- **Two demos** shipped with the app (File → **Open Demo**).
+- **Showcase**: a piece in seven scenes, from D minor to E minor and home again. Three Stems nodes play stems
+  recorded by AudioBoard's own instruments, under Drone, Stormo, Sibyl, Quartz, Aether, Vesper, Automa,
+  Orrery, MIDIcer and Colloid, through groups, four FX returns, tape and EQ.
+- **Pulse Code**: minimal and almost techno, clicks, sine blips and sub pulses in the manner of Alva Noto. It is
+  played live by Nullpunkt, Fjord's sequencer, Orrery → Pops 66, pure sines on Quartz, Stormo and Aether, with
+  scenes that change the patterns as well as the mix.
+- **Projects keep their audio beside them.** Stems' files in the project's folder are saved by a relative
+  path, so a project folder can be moved or shared whole.
+
+### v0.1.5 (2026-12-12)
 
 **Mixer**
 

@@ -31,6 +31,9 @@ pub struct Card<'a> {
     pub selected: bool,
     /// An effect: Some(bypassed) shows the bypass switch.
     pub bypass: Option<bool>,
+    /// It plays into a Mixer channel: shows the button that opens it in
+    /// the MixConsole.
+    pub mix: bool,
 }
 
 /// What the user clicked in the header.
@@ -40,6 +43,8 @@ pub struct CardActions {
     pub toggle_collapse: bool,
     /// The bypass switch (effects only) was clicked.
     pub bypass: bool,
+    /// The MixConsole button was clicked.
+    pub mix: bool,
 }
 
 /// Draws the card and its header; returns what was clicked.
@@ -169,6 +174,23 @@ pub fn card<P>(v: &NodeView<'_, P>, c: &Card<'_>) -> CardActions {
         bypass = resp.clicked();
     }
 
+    // To the node's channel in the MixConsole: three small faders.
+    let mut mix = false;
+    if c.mix && !c.collapsed {
+        let x = size.x - if c.bypass.is_some() { 55.0 } else { 34.0 };
+        let mx_rect = Rect::from_center_size(v.p(x, HEADER_H * 0.5), Vec2::splat(16.0 * z));
+        let resp =
+            v.ui.interact(mx_rect, Id::unique(("mixconsole", v.node)), Sense::CLICK)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Show its channel in the MixConsole");
+        if resp.hovered() {
+            p.circle_filled(mx_rect.center(), 8.0 * z, theme::CONTROL_HI);
+        }
+        let col = if resp.hovered() { c.accent } else { theme::TEXT_DIM };
+        fader_icon(p, mx_rect.center(), 4.5 * z, col);
+        mix = resp.clicked();
+    }
+
     if c.selected {
         p.rect_stroke(
             rect,
@@ -188,6 +210,22 @@ pub fn card<P>(v: &NodeView<'_, P>, c: &Card<'_>) -> CardActions {
         close: close.clicked(),
         toggle_collapse: fold.clicked(),
         bypass,
+        mix,
+    }
+}
+
+/// Three fader tracks with their caps at different heights.
+pub fn fader_icon(p: &Painter, c: Pos2, r: f32, col: Color32) {
+    let stroke = Stroke::new(r * 0.24, col);
+    for (i, cap) in [0.35f32, -0.45, 0.1].into_iter().enumerate() {
+        let x = c.x + (i as f32 - 1.0) * r * 0.75;
+        p.line_segment([Pos2::new(x, c.y - r), Pos2::new(x, c.y + r)], stroke);
+        let y = c.y + cap * r;
+        p.rect_filled(
+            Rect::from_center_size(Pos2::new(x, y), vec2(r * 0.62, r * 0.34)),
+            0.0,
+            col,
+        );
     }
 }
 

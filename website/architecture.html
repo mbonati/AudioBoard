@@ -118,7 +118,7 @@
         <li><strong>Lookahead limiter</strong> at the end, just under full scale, so a loud sum is turned down instead of clipped.</li>
         <li><strong>Denormals flushed to zero</strong>, and per-sample maths on fast approximations of sine, exp2, log2 and tanh (error under 1e-6).</li>
         <li>A new sample rate builds a new engine; the patch, its settings and cables stay.</li>
-        <li>2× oversampling (a half-band FIR) is shared by Magma, Tape, Aether and Prism.</li>
+        <li>2× oversampling (a half-band FIR) is shared by Magma, Tape, Aether and Prism; Cinder chains three stages for 8×, the inner ones shorter (31 and 19 taps), as their input is band-limited already.</li>
       </ul>
     </section>
 
@@ -149,7 +149,8 @@
       <h2><span class="n">05</span>Source tree</h2>
 <div class="tree"><b class="d">crates/</b>
 ├── <b class="d">audioboard-node/</b>   <i>the node SDK: descriptions, Node, buffers and MIDI, lock-free settings, DSP, the C ABI</i>
-└── <b class="d">audioboard-ui/</b>     <i>the UI Kit: theme, NodeView, controls, node card, displays, the generic panel's layout</i>
+├── <b class="d">audioboard-ui/</b>     <i>the UI Kit: theme, NodeView, controls, node card, displays, the generic panel's layout</i>
+└── <b class="d">audioboard-demix/</b>  <i>offline stem separation: Demucs v4 through the vendored demucs.cpp and Eigen, on threads</i>
 <b class="d">plugins/</b>
 ├── <b>README.md</b>          <i>writing, building and distributing a node plugin, step by step</i>
 └── <b class="d">example-nodes/</b>     <i>an example library: Glass, Haze, Pulse</i>
@@ -182,7 +183,8 @@
 │   │   ├── <b>looper/</b>       <i>scenes, recording, MIDI clock</i>
 │   │   ├── <b>iris.rs</b>       <i>passes IN through, hands the panel the sound, the MIDI and the transport</i>
 │   │   ├── <b>tape.rs</b>       <i>record EQ, magnetic curve, transport, playback head</i>
-│   │   ├── <b>oversample.rs</b> <i>2× half-band FIR for Magma, Tape, Aether and Prism</i>
+│   │   ├── <b>cinder.rs</b>     <i>distortion and saturation: five characters, the curve at 8×</i>
+│   │   ├── <b>oversample.rs</b> <i>2× half-band FIR for Magma, Tape, Aether, Prism and Cinder (8×)</i>
 │   │   └── <b>steps.rs</b>      <i>step grid on the global tempo, outgoing notes, held keys</i>
 │   ├── <b>midi.rs</b>       <i>MIDI inputs (midir), clock and transport, activity per input</i>
 │   ├── <b>sync.rs</b>       <i>MIDI sync: following an external clock, steering the beat, clock out</i>
@@ -194,6 +196,7 @@
 │   ├── <b>sample.rs</b>     <i>WAV/AIFF decoding, samples kept in the project, handed over lock-free</i>
 │   ├── <b>record.rs</b>     <i>lock-free tap, writer thread, takes</i>
 │   ├── <b>export.rs</b>     <i>WAV/AIFF, FLAC/ALAC/AAC via afconvert, MP3 via ffmpeg or lame</i>
+│   ├── <b>loudness.rs</b>   <i>peak, true peak and LUFS (EBU R128), normalizing, resampling, WAV writing</i>
 │   ├── <b>device.rs</b>     <i>devices, channel pair, rate, buffer</i>
 │   ├── <b>input.rs</b>      <i>lock-free ring from the input device, with a cushion</i>
 │   └── <b>mod.rs</b>        <i>opening the streams (cpal)</i>

@@ -1,5 +1,6 @@
 //! 2× oversampling for non-linear stages (Magma's High Quality, Tape's
-//! saturation): stereo, a 63-tap half-band FIR each way.
+//! saturation, Cinder's curve in three stages): stereo, a 63-tap half-band
+//! FIR each way, or a shorter one for an inner stage.
 
 /// Side taps of the half-band filter (its centre is ½, every other tap 0).
 const HB: usize = 16;
@@ -7,6 +8,9 @@ const HB: usize = 16;
 /// 2× up and down sampling with a 63-tap half-band FIR (Kaiser window).
 pub struct Oversampler {
     h: [f32; HB],
+    /// Side taps in use (≤ `HB`): fewer for the inner stages of a deeper
+    /// oversampling, whose transition band is wide.
+    side: usize,
     up: [[f32; 2 * HB]; 2],
     up_pos: usize,
     down: [[f32; 4 * HB]; 2],
@@ -25,9 +29,19 @@ fn bessel_i0(x: f64) -> f64 {
 
 impl Oversampler {
     pub fn new() -> Self {
-        let n = (4 * HB - 1) as f64;
+        Self::with_side(HB)
+    }
+
+    /// A shorter half-band (`side` ≤ 16 side taps: 4·side − 1 in all), for a
+    /// stage whose input is already band-limited to a fraction of its band.
+    pub fn with_side(side: usize) -> Self {
+        let side = side.clamp(2, HB);
+        let n = (4 * side - 1) as f64;
         let beta = 8.0;
         let mut h: [f32; HB] = std::array::from_fn(|j| {
+            if j >= side {
+                return 0.0;
+            }
             let d = (2 * j + 1) as f64;
             let sinc = (std::f64::consts::PI * d / 2.0).sin() / (std::f64::consts::PI * d / 2.0);
             let r = d / ((n - 1.0) / 2.0);
@@ -41,6 +55,7 @@ impl Oversampler {
         }
         Self {
             h,
+            side,
             up: [[0.0; 2 * HB]; 2],
             up_pos: 0,
             down: [[0.0; 4 * HB]; 2],
@@ -62,11 +77,12 @@ impl Oversampler {
             ring[self.up_pos] = x[ch];
             let at = |k: usize| ring[(self.up_pos + 2 * HB - k) & (2 * HB - 1)];
             let mut even = 0.0;
-            for (j, &h) in self.h.iter().enumerate() {
-                even += h * (at(HB - 1 - j) + at(HB + j));
+            let side = self.side;
+            for (j, &h) in self.h[..side].iter().enumerate() {
+                even += h * (at(side - 1 - j) + at(side + j));
             }
             out[0][ch] = 2.0 * even;
-            out[1][ch] = at(HB - 1);
+            out[1][ch] = at(side - 1);
         }
         out
     }
@@ -82,9 +98,10 @@ impl Oversampler {
         std::array::from_fn(|ch| {
             let ring = &self.down[ch];
             let at = |k: usize| ring[(self.down_pos + 4 * HB - k) & (4 * HB - 1)];
-            let mut sum = 0.5 * at(2 * HB - 1);
-            for (j, &h) in self.h.iter().enumerate() {
-                sum += h * (at(2 * HB - 2 - 2 * j) + at(2 * HB + 2 * j));
+            let side = self.side;
+            let mut sum = 0.5 * at(2 * side - 1);
+            for (j, &h) in self.h[..side].iter().enumerate() {
+                sum += h * (at(2 * side - 2 - 2 * j) + at(2 * side + 2 * j));
             }
             sum
         })

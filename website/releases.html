@@ -48,6 +48,7 @@
   <nav class="toc" aria-label="On this page">
     <span class="label">Versions</span>
     <a href="#unreleased">Unreleased</a>
+    <a href="#v0.1.5">v0.1.5</a>
     <a href="#v0.1.4">v0.1.4</a>
     <a href="#v0.1.2">v0.1.2</a>
     <a href="#v0.1.1">v0.1.1</a>
@@ -55,8 +56,59 @@
 
   <article class="prose">
     <section id="unreleased">
-      <h2>Unreleased</h2>
+      <h2>Unreleased <span class="dim" style="font-size: .6em">v0.2.0</span></h2>
       <p class="dim">On the way to the next release.</p>
+      <figure>
+        <img src="assets/shots/stems-splitting.png" width="2096" height="1142" loading="lazy" alt="Stems splitting a track: the window shows 40% and the time left, a map of the song with six cores each lighting up its part, the stems lighting up as they are known and the steps; the track shows the same parts over its waveform." data-title="SPLIT">
+        <figcaption>SPLIT, separating a track into stems on the computer</figcaption>
+      </figure>
+      <h3>Stems: split a song into stems, offline</h3>
+      <ul>
+        <li><strong>SPLIT</strong> separates a <a href="nodes.html#node-stems">Stems</a> track into vocals, drums, bass, guitar, keys and other, with Meta's Hybrid Transformer Demucs (v4) run on the CPU through demucs.cpp, compiled into the app: no server, no upload, no Python. Choose the stems (or a preset: all, vocals + instrumental, rhythm section) and the quality: <b>Fast</b> (the 6-source model), <b>High</b> (the fine-tuned vocals, drums and bass models, Demucs' best) or <b>Best</b> (High with three time-shifted passes averaged). The song is cut into a chunk per core, so separation uses the whole processor.</li>
+        <li><strong>Four times faster than demucs.cpp.</strong> Its convolutions, norms, attention and activations are rewritten to walk memory in order and skip upstream's copies: one segment takes 22 s instead of 87 s on an i7 core, with the same results (checked against the original kernels for every shape the models use).</li>
+        <li><strong>Stems that add up.</strong> <i>Other</i> is the track minus the stems chosen, so the stems played together null against the original, at its own sample rate.</li>
+        <li><strong>Progress you can follow.</strong> The window shows the percentage and the time left, a map of the song with each core's part lighting up as it goes, the stems lighting up as they are known, and the steps; the track shows its parts unveiled over its own waveform, and SPLIT shows the percentage. Drag the window anywhere on the board; the work runs in the background and can be cancelled.</li>
+        <li><strong>Normalization.</strong> Stems normalized to a true peak (dBTP) or an integrated loudness (LUFS, EBU R128, true peak held at −1 dBTP), each on its own or all by one gain to keep their balance. A track's menu normalizes any track into a copy beside its file.</li>
+        <li><strong>Files.</strong> WAV 32-bit float or 24-bit, in a “‹name› Stems” folder beside the track; they come in as tracks in their colours, at the track's place on the timeline.</li>
+        <li><strong>The models</strong> (55–305 MB) are installed once with <code>scripts/fetch-stem-models.sh</code>, the only step that goes online, checked against their SHA-256.</li>
+      </ul>
+      <h3><a href="nodes.html#node-cinder">Cinder</a>, a new effect: distortion and saturation</h3>
+      <ul>
+        <li>Guitar-style drive voiced for anything: <b>WARM</b> (tape-like glue), <b>TUBE</b> (even harmonics), <b>DRIVE</b> (an overdrive's mid hump, the clean note kept), <b>DIST</b> (hard and tight) and <b>FUZZ</b> (lopsided, gated with BIAS).</li>
+        <li>DRIVE, TONE, TIGHT (a high-pass before the curve), BIAS (even harmonics), MIX (parallel) and OUTPUT; CAB (a speaker's band) and AUTO GAIN (the level held as DRIVE rises).</li>
+        <li>The curve at 8× oversampling, for a clean top end even when clipped hard.</li>
+        <li>Its panel draws the curve as set, marks where the signal's peaks land on it, and says how many dB past the knee they drive; a sine shows the sound before and after.</li>
+      </ul>
+      <h3>Mixer</h3>
+      <ul>
+        <li><strong>Names everywhere.</strong> Channels, FX returns, groups and sends take a name typed on their plate, saved in the project; group names show in the routing tags and menus.</li>
+        <li><strong>Show in MixConsole.</strong> A node that plays into a Mixer, directly or through effects, has a fader button in its header: it opens that console at its channel, which flashes. The other way, a click on a strip's source name zooms the board onto that node.</li>
+      </ul>
+      <h3>Nodes</h3>
+      <ul>
+        <li><strong><a href="nodes.html#node-midicer">MIDIcer</a> in a key.</strong> KEY and SCALE draw its melody from a scale (major, minor, the modes, pentatonics, blues, whole tone) or a chord (triads, sevenths, sus, add9, m9) in any key; DICE % gives its notes random probabilities, so not every note is equally likely.</li>
+      </ul>
+      <h3>Board</h3>
+      <ul>
+        <li><strong>Rename nodes.</strong> Any node on the board can get a name of its own (<kbd>Enter</kbd>, <kbd>F2</kbd> or right-click → Rename…): the instance is renamed, its kind stays the same.</li>
+        <li><strong>Walk the patch.</strong> With one node selected, <kbd>→</kbd> zooms onto the node it feeds and <kbd>←</kbd> onto the one feeding it.</li>
+      </ul>
+      <h3>Song and scenes</h3>
+      <ul>
+        <li><strong>Reorder the scenes.</strong> In the Song dock, drag a scene's pad among the others (or right-click → Move earlier / later); the steps keep playing the same scenes.</li>
+        <li><strong><a href="nodes.html#node-stems">Stems</a> slices, easier to change.</strong> A slice's ▾ moves it to another scene (two slices swap scenes), × or <kbd>Del</kbd> deletes it, and the strip's menu deletes them all.</li>
+      </ul>
+      <h3>Demos</h3>
+      <ul>
+        <li><strong>Two demos</strong> shipped with the app (File → <strong>Open Demo</strong>).</li>
+        <li><strong>Showcase</strong>: a piece in seven scenes, from D minor to E minor and home again. Three <a href="nodes.html#node-stems">Stems</a> nodes play stems recorded by AudioBoard's own instruments, under Drone, Stormo, Sibyl, Quartz, Aether, Vesper, Automa, Orrery, MIDIcer and Colloid, through groups, four FX returns, tape and EQ.</li>
+        <li><strong>Pulse Code</strong>: minimal and almost techno, clicks, sine blips and sub pulses in the manner of Alva Noto. It is played live by <a href="nodes.html#node-nullpunkt">Nullpunkt</a>, Fjord's sequencer, Orrery → Pops 66, pure sines on Quartz, Stormo and Aether, with scenes that change the patterns as well as the mix.</li>
+        <li><strong>Projects keep their audio beside them.</strong> Stems' files in the project's folder are saved by a relative path, so a project folder can be moved or shared whole.</li>
+      </ul>
+    </section>
+
+    <section id="v0.1.5">
+      <h2>v0.1.5 <span class="dim" style="font-size: .6em">2026-12-12</span></h2>
       <figure>
         <img src="assets/shots/mixconsole-1x.png" srcset="assets/shots/mixconsole-1x.png 1880w, assets/shots/mixconsole.png 3760w" sizes="(max-width: 900px) 100vw, 820px" width="1880" height="790" loading="lazy" alt="The MixConsole with channel strips, FX returns, groups, send masters and the main strip." data-zoom="assets/shots/mixconsole.png" data-title="MixConsole">
         <figcaption>The new MixConsole</figcaption>

@@ -78,7 +78,9 @@ pub type FrameActions = audioboard_ui::card::CardActions;
 
 /// Card, header (collapse chevron, activity LED, title, close button)
 /// shared by every node: the UI Kit's card.
-pub fn frame(v: &NodeView, node: &Node, selected: bool) -> FrameActions {
+/// `mix`: the node plays into a Mixer channel (its header offers the
+/// MixConsole button).
+pub fn frame(v: &NodeView, node: &Node, selected: bool, mix: bool) -> FrameActions {
     // No card: only an outline while selected.
     if frameless(node) {
         if selected {
@@ -101,6 +103,7 @@ pub fn frame(v: &NodeView, node: &Node, selected: bool) -> FrameActions {
         collapsed: node.collapsed,
         selected,
         bypass: node.is_effect().then(|| node.bypassed()),
+        mix,
     };
     audioboard_ui::card::card(v, &card)
 }
