@@ -4031,6 +4031,156 @@ fn pops_waveforms_can_be_reshaped() {
     }
 }
 
+#[test]
+fn pops_patterns_save_to_the_library_and_come_back() {
+    use crate::audio::modules::pops::voices::{BASE, HIHAT, SNARE1};
+    use crate::audio::modules::pops::{self, data};
+    use crate::presets::{self, ModulePreset};
+    use crate::ui::pops::library;
+    let p = pops_params();
+    // P3: twelve triplet steps, with a hit past the length (kept, not played).
+    pops::set_shape(&p, 2, 12, true);
+    pops::set_hit(&p, 2, BASE, 0, true);
+    pops::set_hit(&p, 2, SNARE1, 6, true);
+    pops::set_hit(&p, 2, HIHAT, 20, true);
+    let dir = TempDir::new("pops-patterns");
+    let file = dir.0.join(library::PATTERNS_FILE);
+    let mut list = library::load(&file);
+    assert!(list.is_empty(), "no file yet: an empty library");
+    presets::store(&mut list, library::capture_pattern(&p, 2, " Shuffle "));
+    presets::store(
+        &mut list,
+        library::pattern_preset(&pops::rhythms::RHYTHMS[0], "Waltz copy"),
+    );
+    library::save(&file, &list).unwrap();
+    let loaded = library::load(&file);
+    assert_eq!(loaded, list);
+    assert_eq!(loaded[0].name, "Shuffle");
+    // Into another slot of a fresh node: the same pattern, the rest untouched.
+    let q = pops_params();
+    let before = pops::user(&q, 0);
+    assert!(library::load_pattern(&q, 5, &loaded[0]));
+    assert_eq!(pops::user(&q, 5), pops::user(&p, 2));
+    assert_eq!(pops::user(&q, 5).per_beat, 3);
+    assert_eq!(pops::user(&q, 0), before);
+    assert_eq!(q.data[data::PATTERN].get(), p.data[data::PATTERN].get());
+    // Saving under the same name replaces it.
+    presets::store(&mut list, library::capture_pattern(&q, 0, "Shuffle"));
+    assert_eq!(list.len(), 2);
+    // Rename: not to an empty name or one taken; otherwise in place.
+    assert!(presets::rename(&mut list, 0, "  ").is_err());
+    assert!(presets::rename(&mut list, 0, "Waltz copy").is_err());
+    presets::rename(&mut list, 0, "Mine").unwrap();
+    assert_eq!(list[0].name, "Mine");
+    assert!(
+        presets::rename(&mut list, 0, "Mine").is_ok(),
+        "its own name"
+    );
+    // Delete.
+    list.remove(1);
+    library::save(&file, &list).unwrap();
+    let loaded = library::load(&file);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].name, "Mine");
+    // Something else in the file doesn't load, and changes nothing.
+    let odd = ModulePreset {
+        name: "Odd".to_owned(),
+        params: Default::default(),
+        data: vec![1.0, 2.0],
+        mode: None,
+        toggle: None,
+    };
+    let kept = pops::user(&q, 5);
+    assert!(!library::load_pattern(&q, 5, &odd));
+    assert_eq!(pops::user(&q, 5), kept);
+    let mut nameless = odd.clone();
+    nameless.name = " ".to_owned();
+    library::save(&file, &[odd, nameless]).unwrap();
+    assert_eq!(
+        library::load(&file).len(),
+        1,
+        "nameless entries are skipped"
+    );
+}
+
+#[test]
+fn pops_sound_sets_save_load_and_ship_built_in() {
+    use crate::audio::modules::pops::voices::{BASE, COUNT, CYMBAL1, HIHAT};
+    use crate::audio::modules::pops::{self, VOLUME, ip, knob};
+    use crate::presets;
+    use crate::ui::pops::library;
+    let p = pops_params();
+    p.set(ip(BASE, knob::TUNE), 44.0);
+    p.set(ip(HIHAT, knob::WAVE), 0.8);
+    p.set(ip(CYMBAL1, knob::PAN), -0.5);
+    p.set(VOLUME, 0.3);
+    let set = library::capture_set(&p, "Mine");
+    assert_eq!(
+        set.params.len(),
+        COUNT * knob::COUNT,
+        "every instrument knob"
+    );
+    assert!(
+        !set.params.contains_key(pops::spec(VOLUME).name),
+        "not the machine's"
+    );
+    let dir = TempDir::new("pops-sets");
+    let file = dir.0.join(library::SETS_FILE);
+    let mut list = Vec::new();
+    presets::store(&mut list, set);
+    library::save(&file, &list).unwrap();
+    let loaded = library::load(&file);
+    assert_eq!(loaded, list);
+    // Into a fresh node: the same sound, its VOLUME its own.
+    let q = pops_params();
+    assert!(library::apply_set(&q, &loaded[0]));
+    for i in 0..COUNT * knob::COUNT {
+        assert_eq!(q.get(i), p.get(i), "{}", pops::spec(i).name);
+    }
+    assert_eq!(q.get(VOLUME), pops::spec(VOLUME).default);
+    // Values out of range are brought into it; a set naming nothing loads nothing.
+    let mut wild = loaded[0].clone();
+    wild.params
+        .insert(pops::spec(ip(BASE, knob::TUNE)).name.to_owned(), 1e6);
+    library::apply_set(&q, &wild);
+    assert_eq!(
+        q.get(ip(BASE, knob::TUNE)),
+        pops::spec(ip(BASE, knob::TUNE)).max
+    );
+    let mut empty = wild.clone();
+    empty.params.clear();
+    assert!(!library::apply_set(&q, &empty));
+    // The built-in sets: the first is the original sound, each differs, and
+    // every instrument still sounds.
+    let sets: Vec<_> = (0..library::FACTORY_SETS.len())
+        .map(library::factory_set)
+        .collect();
+    let r = pops_params();
+    library::apply_set(&r, &sets[0]);
+    for i in 0..COUNT * knob::COUNT {
+        assert_eq!(r.get(i), pops::spec(i).default, "{}", pops::spec(i).name);
+    }
+    for (k, set) in sets.iter().enumerate() {
+        assert_eq!(set.name, library::FACTORY_SETS[k]);
+        assert_eq!(set.params.len(), COUNT * knob::COUNT);
+        for other in &sets[..k] {
+            assert_ne!(set.params, other.params, "{} is its own", set.name);
+        }
+        let r = pops_params();
+        assert!(library::apply_set(&r, set));
+        for inst in 0..COUNT {
+            let mut out = vec![0.0; 9600];
+            pops::render(&r, inst, 48_000.0, &mut out);
+            assert!(out.iter().all(|s| s.is_finite()), "{} {inst}", set.name);
+            assert!(
+                rms_of(&out) > 0.001,
+                "{}: instrument {inst} is silent",
+                set.name
+            );
+        }
+    }
+}
+
 fn tape_params() -> Arc<ModuleParams> {
     let p = Arc::new(ModuleParams::new(ModuleKind::Tape));
     p.set(crate::audio::modules::tape::WOW, 0.0);

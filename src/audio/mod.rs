@@ -8,6 +8,7 @@ pub mod fastmath;
 pub mod input;
 pub mod loudness;
 pub mod midi;
+pub mod midi_ports;
 pub mod modules;
 pub mod node_plugin;
 pub mod parallel;
@@ -87,6 +88,8 @@ pub struct AudioHandle {
     pub info: AudioInfo,
     /// External MIDI, read by the MIDI nodes.
     pub midi: Arc<midi::MidiState>,
+    /// The way out to external MIDI, for the MIDI I/O nodes.
+    pub midi_out: midi_ports::Out,
     /// The setup asked for (what runs is in `info`).
     pub config: AudioConfig,
     /// Bumped whenever the engine is replaced (a new sample rate): every
@@ -314,6 +317,7 @@ pub fn offline(shared: Arc<EngineShared>, sample_rate: u32) -> (AudioHandle, Eng
     let (tx, rx) = mpsc::channel();
     let handle = AudioHandle {
         midi: Arc::new(midi::MidiState::new()),
+        midi_out: Arc::new(midi_ports::MidiOut::offline()),
         stream: None,
         input_stream: None,
         output: None,
@@ -348,6 +352,7 @@ pub fn start(shared: Arc<EngineShared>, config: AudioConfig) -> AudioHandle {
         shared,
         info: AudioInfo::none(None),
         midi: Arc::new(midi::MidiState::new()),
+        midi_out: Arc::new(midi_ports::MidiOut::start()),
         config: config.clone(),
         generation: 0,
         input_wanted: false,

@@ -1068,6 +1068,8 @@ impl Engine {
         let frames = data.len() / channels;
         let first = first.min(channels.saturating_sub(2));
         self.transport(frames);
+        let timeline = self.shared.sync.timeline();
+        let heard = timeline.at_ns + timeline.latency_ns;
         // What the input captured meanwhile, for the Audio In nodes.
         self.shared.input.begin_render(frames);
         let mut mono = [0.0f32; PASS];
@@ -1088,6 +1090,8 @@ impl Engine {
                 }
             }
             self.glide();
+            let offset = super::midi_ports::frames_ns(done, self.ctx.sample_rate);
+            self.shared.pass_at.store(heard + offset, Ordering::Relaxed);
             self.process_pass(n);
 
             let mut lowest = 1.0f32;

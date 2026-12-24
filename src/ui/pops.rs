@@ -2,7 +2,11 @@
 //! rhythm buttons on a vintage faceplate, tempo, volume, balance, the extra
 //! percussion levels, the step lights), MIXER (+ a strip per instrument:
 //! pad, level, pan, mute) and EDITOR (+ the pattern grid and the selected
-//! instrument's sound, with a picture of its waveform).
+//! instrument's sound, with a picture of its waveform). PATTERNS ▾ and
+//! SETS ▾ hold the library ([`library`]): patterns and sound sets saved by
+//! name, next to the built-in ones.
+
+pub mod library;
 
 use std::sync::Arc;
 
@@ -20,6 +24,7 @@ use crate::audio::modules::pops::voices::{self, COUNT};
 use crate::audio::modules::pops::{self as pp, INSTRUMENTS, PATTERNS, data, ip, knob, viz};
 use crate::audio::params::format_seconds;
 use crate::graph::{ModuleNode, ParamRef};
+use crate::presets::{self, ModulePreset};
 
 const W: f32 = 744.0;
 const PAD: f32 = 12.0;
@@ -818,29 +823,43 @@ impl Panel<'_, '_> {
         ) {
             pp::set_shape(p, k, pat.len, f == 1);
         }
-        let copy = self.chip(
-            "copy",
+        let menu = self.chip(
+            "patterns",
             v.r(552.0, y, 640.0, y + 18.0),
-            "COPY FROM…",
+            "PATTERNS ▾",
             false,
             self.accent,
-            "Start this pattern from a preset rhythm",
+            "Save this pattern by name, or load a preset rhythm or a saved pattern into it",
         );
-        egui::Popup::menu(&copy)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
+        self.library_menu(
+            &menu,
+            &Shelf {
+                file: library::PATTERNS_FILE,
+                noun: "pattern",
+                save_label: format!("Save P{} as", k + 1),
+                summary: |preset| {
+                    library::pattern_of(preset).map_or_else(String::new, |r| {
+                        let feel = if r.per_beat == 3 { "triplets" } else { "16ths" };
+                        format!("{} steps · {feel}", r.len)
+                    })
+                },
+            },
+            |ui| {
+                ui.weak(format!("Load into P{}", k + 1));
                 if ui.button("What's playing").clicked() {
                     pp::copy_current_to_user(p, k);
                     ui.close();
                 }
-                ui.separator();
                 for r in &RHYTHMS {
                     if ui.button(r.name).clicked() {
                         pp::set_user(p, k, r);
                         ui.close();
                     }
                 }
-            });
+            },
+            |name| library::capture_pattern(p, k, name),
+            |preset| library::load_pattern(p, k, preset),
+        );
         if self
             .chip(
                 "clear",
@@ -1013,6 +1032,33 @@ impl Panel<'_, '_> {
                 );
             }
         }
+        let menu = self.chip(
+            "sets",
+            v.r(W - PAD - 230.0, y, W - PAD - 156.0, y + 18.0),
+            "SETS ▾",
+            false,
+            self.accent,
+            "Save the fifteen instruments' sound as a set, or load a built-in or saved set",
+        );
+        self.library_menu(
+            &menu,
+            &Shelf {
+                file: library::SETS_FILE,
+                noun: "set",
+                save_label: "Save the sound of all fifteen as".to_owned(),
+                summary: |_| String::new(),
+            },
+            |ui| {
+                for (n, name) in library::FACTORY_SETS.iter().enumerate() {
+                    if ui.button(*name).clicked() {
+                        library::apply_set(p, &library::factory_set(n));
+                        ui.close();
+                    }
+                }
+            },
+            |name| library::capture_set(p, name),
+            |preset| library::apply_set(p, preset),
+        );
         if self
             .chip(
                 "play-sound",
@@ -1125,5 +1171,177 @@ impl Panel<'_, '_> {
             v.mono(7.0),
             theme::TEXT_FAINT,
         );
+    }
+}
+
+/// One side of the library: the patterns or the sets.
+struct Shelf {
+    file: &'static str,
+    noun: &'static str,
+    save_label: String,
+    /// A saved entry's tooltip.
+    summary: fn(&ModulePreset) -> String,
+}
+
+/// The library's patterns or sets, read once and kept for the session
+/// (shared by every Pops 66 on the board).
+fn shelf_id(file: &str) -> Id {
+    Id::unique(("pops-library", file))
+}
+
+fn saved(ui: &egui::Ui, file: &str) -> Arc<Vec<ModulePreset>> {
+    let id = shelf_id(file);
+    if let Some(list) = ui.data(|d| d.get_temp::<Arc<Vec<ModulePreset>>>(id)) {
+        return list;
+    }
+    let list = Arc::new(
+        library::path(file)
+            .map(|f| library::load(&f))
+            .unwrap_or_default(),
+    );
+    ui.data_mut(|d| d.insert_temp(id, list.clone()));
+    list
+}
+
+/// Writes the library's patterns or sets back, and keeps them.
+fn keep(ui: &egui::Ui, file: &str, list: Vec<ModulePreset>) -> Result<(), String> {
+    let path = library::path(file).ok_or("no folder for presets")?;
+    library::save(&path, &list)?;
+    ui.data_mut(|d| d.insert_temp(shelf_id(file), Arc::new(list)));
+    Ok(())
+}
+
+impl Panel<'_, '_> {
+    /// The menu under `button`: save under a name, the built-in entries
+    /// (`factory` draws them), and the saved ones: click to load, ✎ to
+    /// rename, × to delete.
+    fn library_menu(
+        &self,
+        button: &Response,
+        shelf: &Shelf,
+        factory: impl FnOnce(&mut egui::Ui),
+        capture: impl Fn(&str) -> ModulePreset,
+        load: impl Fn(&ModulePreset) -> bool,
+    ) {
+        let uid = self.uid(("library", shelf.noun));
+        let name_id = uid.with("name");
+        let error_id = uid.with("error");
+        let rename_id = uid.with("rename");
+        let file = shelf.file;
+        let report = |ui: &egui::Ui, result: Result<(), String>| {
+            ui.data_mut(|d| d.insert_temp(error_id, result.err().unwrap_or_default()));
+        };
+        egui::Popup::menu(button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(230.0);
+                ui.label(&shelf.save_label);
+                let mut name: String = ui
+                    .data(|d| d.get_temp(name_id))
+                    .unwrap_or_else(|| format!("My {}", shelf.noun));
+                let mut save = false;
+                ui.horizontal(|ui| {
+                    let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0));
+                    save = ui.button("Save").clicked()
+                        || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                });
+                ui.data_mut(|d| d.insert_temp(name_id, name.clone()));
+                if save && !name.trim().is_empty() {
+                    let mut next = (*saved(ui, file)).clone();
+                    presets::store(&mut next, capture(name.trim()));
+                    report(ui, keep(ui, file, next));
+                }
+                if let Some(error) = ui
+                    .data(|d| d.get_temp::<String>(error_id))
+                    .filter(|e| !e.is_empty())
+                {
+                    ui.colored_label(theme::MUTE, error);
+                }
+                ui.separator();
+                ui.weak("Built in");
+                factory(ui);
+                let list = saved(ui, file);
+                if list.is_empty() {
+                    return;
+                }
+                ui.separator();
+                ui.weak("Saved");
+                let mut renaming: Option<(usize, String)> = ui.data(|d| d.get_temp(rename_id));
+                let (mut remove, mut renamed) = (None, None);
+                for (k, preset) in list.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if let Some((at, text)) = renaming.as_mut().filter(|(at, _)| *at == k) {
+                            let field =
+                                ui.add(egui::TextEdit::singleline(text).desired_width(150.0));
+                            if renamed.is_none() && !field.has_focus() && !field.lost_focus() {
+                                field.request_focus();
+                            }
+                            let enter =
+                                field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.button("OK").clicked() || enter {
+                                renamed = Some((*at, text.clone()));
+                            }
+                            if ui.small_button("Cancel").clicked() {
+                                renamed = Some((usize::MAX, String::new()));
+                            }
+                            return;
+                        }
+                        let tip = (shelf.summary)(preset);
+                        let resp = ui.button(&preset.name);
+                        let resp = if tip.is_empty() {
+                            resp
+                        } else {
+                            resp.on_hover_text(tip)
+                        };
+                        if resp.clicked() {
+                            if load(preset) {
+                                report(ui, Ok(()));
+                                ui.close();
+                            } else {
+                                report(ui, Err(format!("“{}” could not be read", preset.name)));
+                            }
+                        }
+                        if ui
+                            .small_button("✎")
+                            .on_hover_text(format!("Rename this {}", shelf.noun))
+                            .clicked()
+                        {
+                            renaming = Some((k, preset.name.clone()));
+                        }
+                        if ui
+                            .small_button("×")
+                            .on_hover_text(format!("Delete this {}", shelf.noun))
+                            .clicked()
+                        {
+                            remove = Some(k);
+                        }
+                    });
+                }
+                if let Some((k, text)) = renamed {
+                    if k < list.len() {
+                        let mut next = (*list).clone();
+                        let result = presets::rename(&mut next, k, &text)
+                            .and_then(|()| keep(ui, file, next));
+                        if result.is_ok() {
+                            renaming = None;
+                        }
+                        report(ui, result);
+                    } else {
+                        renaming = None;
+                    }
+                }
+                if let Some(k) = remove {
+                    let mut next = (*list).clone();
+                    next.remove(k);
+                    renaming = None;
+                    report(ui, keep(ui, file, next));
+                }
+                ui.data_mut(|d| match renaming {
+                    Some(r) => {
+                        d.insert_temp(rename_id, r);
+                    }
+                    None => d.remove::<(usize, String)>(rename_id),
+                });
+            });
     }
 }

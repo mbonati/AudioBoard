@@ -46,7 +46,8 @@ pub struct MidiState {
     held: Mutex<[Vec<u8>; CHANNELS]>,
     /// Any message received, for the activity light.
     events: AtomicU32,
-    /// The latest raw messages (status | data1 << 8 | data2 << 16), for
+    /// The latest raw messages (status | data1 << 8 | data2 << 16 | the
+    /// port they came from << 24, see `midi_ports`), for
     /// plugins that want the stream itself. Readers keep their own cursor.
     ring: Box<[AtomicU32]>,
     /// Messages written to `ring` so far.
@@ -79,13 +80,19 @@ impl MidiState {
 
     /// Takes one raw MIDI message (note on/off and control change; the
     /// clock and transport only go to the stream; the rest is ignored).
+    #[cfg(test)]
     pub fn handle(&self, msg: &[u8]) {
+        self.handle_from(super::midi_ports::NONE, msg);
+    }
+
+    /// [`Self::handle`], from input `port` (its `midi_ports` number).
+    pub fn handle_from(&self, port: u8, msg: &[u8]) {
         let Some(&status) = msg.first() else {
             return;
         };
         let data = |i: usize| msg.get(i).copied().unwrap_or(0) & 0x7F;
         if is_clock(status) {
-            self.push(status, data(1), data(2));
+            self.push(port, status, data(1), data(2));
             return;
         }
         if !(0x80..0xF0).contains(&status) {
@@ -93,7 +100,7 @@ impl MidiState {
         }
         self.events.fetch_add(1, Relaxed);
         let ch = (status & 0x0F) as usize + 1;
-        self.push(status, data(1), data(2));
+        self.push(port, status, data(1), data(2));
         match status & 0xF0 {
             0x90 if data(2) > 0 => self.note_on(ch, data(1), data(2)),
             0x80 | 0x90 => self.note_off(ch, data(1)),
@@ -112,10 +119,10 @@ impl MidiState {
     }
 
     /// Onto the stream the MIDI nodes read.
-    fn push(&self, status: u8, d1: u8, d2: u8) {
+    fn push(&self, port: u8, status: u8, d1: u8, d2: u8) {
         let _writer = self.ring_writer.lock().unwrap_or_else(|e| e.into_inner());
         let head = self.ring_head.load(Relaxed);
-        let packed = status as u32 | (d1 as u32) << 8 | (d2 as u32) << 16;
+        let packed = status as u32 | (d1 as u32) << 8 | (d2 as u32) << 16 | (port as u32) << 24;
         self.ring[head as usize % RING].store(packed, Relaxed);
         self.ring_head.store(head.wrapping_add(1), Release);
     }
@@ -203,13 +210,18 @@ impl MidiState {
     /// moves the cursor on. A reader that fell more than the ring behind
     /// skips to the oldest message still kept. Lock-free.
     pub fn read_stream(&self, cursor: &mut u32, mut f: impl FnMut([u8; 3])) {
+        self.read_stream_from(cursor, |_, msg| f(msg));
+    }
+
+    /// [`Self::read_stream`], with the input each message came from.
+    pub fn read_stream_from(&self, cursor: &mut u32, mut f: impl FnMut(u8, [u8; 3])) {
         let head = self.ring_head.load(Acquire);
         if head.wrapping_sub(*cursor) > RING as u32 {
             *cursor = head.wrapping_sub(RING as u32);
         }
         while *cursor != head {
             let packed = self.ring[*cursor as usize % RING].load(Relaxed);
-            f([packed as u8, (packed >> 8) as u8, (packed >> 16) as u8]);
+            f((packed >> 24) as u8, [packed as u8, (packed >> 8) as u8, (packed >> 16) as u8]);
             *cursor = cursor.wrapping_add(1);
         }
     }
@@ -338,8 +350,9 @@ impl MidiInputs {
             let (state, shared, wake) = (state.clone(), shared.clone(), wake.clone());
             let (events_in, clock_in) = (events.clone(), clock.clone());
             let mut follower = ClockFollower::new();
+            let number = super::midi_ports::port_id(&name);
             let callback = move |_: u64, msg: &[u8], _: &mut ()| {
-                state.handle(msg);
+                state.handle_from(number, msg);
                 if msg.first().is_some_and(|&s| is_clock(s)) {
                     clock_in.fetch_add(1, Relaxed);
                     if shared.sync.source.load(Relaxed) == id {
@@ -364,5 +377,6 @@ impl MidiInputs {
             }
         }
         self.update_source(&shared.sync);
+        super::midi_ports::set_inputs(self.names().map(str::to_owned).collect());
     }
 }

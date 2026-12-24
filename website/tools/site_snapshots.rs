@@ -774,6 +774,7 @@ mod site_snap {
             ("midi-cc", ModuleKind::MidiCc),
             ("midi-note", ModuleKind::MidiNote),
             ("midi-in", ModuleKind::MidiIn),
+            ("midi-io", ModuleKind::MidiIo),
         ] {
             if !want(name) {
                 continue;
@@ -784,6 +785,19 @@ mod site_snap {
             if kind == ModuleKind::Midicer {
                 md::midicer::set_scale(&module_params(&s.g, id), 2, 5);
                 md::midicer::dice_weights(&module_params(&s.g, id), 3);
+            }
+            // MIDI I/O between two devices, a sequence going out.
+            if kind == ModuleKind::MidiIo {
+                use crate::audio::midi_ports as ports;
+                ports::set_inputs(vec!["Keystep 37".into()]);
+                ports::set_outputs(vec!["Digitone II".into()]);
+                let p = module_params(&s.g, id);
+                p.ports.set(ports::INPUT, "Keystep 37");
+                p.ports.set(ports::OUTPUT, "Digitone II");
+                p.data[md::midi_io::data::OUT_CHANNELS].set(0b1001 as f32);
+                let seq = add(&mut s, ModuleKind::Sequencer, -400.0, 0.0);
+                s.g.connect(port(seq, crate::graph::MIDI_PORT), port(id, crate::graph::MIDI_PORT), &s.a);
+                s.a.midi.handle_from(ports::port_id("Keystep 37"), &[0x90, 64, 96]);
             }
             // Vesper renders its sounds on a thread of its own, in real time.
             let slow = kind == ModuleKind::Vesper;

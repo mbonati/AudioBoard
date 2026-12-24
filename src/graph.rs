@@ -120,6 +120,7 @@ impl NodeType {
                 NodeType::Module(ModuleKind::Looper),
                 NodeType::Module(ModuleKind::Arpeggiator),
                 NodeType::Module(ModuleKind::MidiIn),
+                NodeType::Module(ModuleKind::MidiIo),
                 NodeType::Module(ModuleKind::MidiNote),
                 NodeType::Module(ModuleKind::MidiCc),
             ],
@@ -305,6 +306,9 @@ pub struct Target {
 
 pub struct ModuleNode {
     pub params: Arc<ModuleParams>,
+    /// The engine id of the module's second half, if it has one: it takes
+    /// the MIDI input (see `ModuleKind::second`).
+    pub second: Option<NodeId>,
     pub meter: MeterState,
     /// Recent output values, for modulation sources' trace display.
     pub trace: VecDeque<f32>,
@@ -317,9 +321,10 @@ pub struct ModuleNode {
 }
 
 impl ModuleNode {
-    fn new(params: Arc<ModuleParams>) -> Self {
+    fn new(params: Arc<ModuleParams>, second: Option<NodeId>) -> Self {
         Self {
             params,
+            second,
             meter: MeterState::default(),
             trace: VecDeque::with_capacity(TRACE_LEN),
             target: None,
@@ -683,7 +688,8 @@ impl Node {
 
     /// Keeps running even when nothing it makes is heard: it records what
     /// is played (the MIDI Looper's takes, from the keyboard too), can drive
-    /// a mapped control (MIDI CC, MIDI Note), shows what it gets (Iris), or
+    /// a mapped control (MIDI CC, MIDI Note), shows what it gets (Iris),
+    /// plays an external device (MIDI I/O), or
     /// has no outputs at all. (Granular's loop is only recent sound, like a
     /// delay line's: it rests with the others and keeps what it held.)
     pub fn runs_unheard(&self) -> bool {
@@ -693,7 +699,7 @@ impl Node {
         let def = m.params.kind.def();
         def.map
             || (def.outputs.is_empty() && !def.midi_out)
-            || matches!(m.params.kind, ModuleKind::Looper | ModuleKind::Iris)
+            || matches!(m.params.kind, ModuleKind::Looper | ModuleKind::Iris | ModuleKind::MidiIo)
     }
 
     /// Bypasses an effect (other nodes ignore it).
@@ -768,6 +774,14 @@ impl Node {
             NodeKind::Module(m) => m.params.kind.def().midi_out,
             _ => false,
         }
+    }
+
+    /// What comes in on its MIDI input shapes its MIDI output (an
+    /// arpeggiator; not MIDI I/O, whose two sides are apart).
+    pub fn midi_through(&self) -> bool {
+        self.midi_in()
+            && self.midi_out()
+            && !matches!(&self.kind, NodeKind::Module(m) if m.second.is_some())
     }
 
     /// Every input port: the audio ones, then MIDI ([`MIDI_PORT`]).
@@ -1307,6 +1321,11 @@ impl Graph {
         let title = self.next_title(kind.def().prefix);
         let proc = kind.processor(params.clone(), audio);
         let bypass = spawn(id, Slot::new(proc, kind.def().outputs.len()), audio);
+        let second = kind.second(params.clone(), audio).map(|proc| {
+            let id = self.alloc_id();
+            spawn(id, Slot::new(proc, 0), audio);
+            id
+        });
         self.nodes.push(Node {
             id,
             pos,
@@ -1314,7 +1333,7 @@ impl Graph {
             accent,
             collapsed: false,
             bypass,
-            kind: NodeKind::Module(ModuleNode::new(params)),
+            kind: NodeKind::Module(ModuleNode::new(params, second)),
         });
         self.sync(audio);
         id
@@ -1481,8 +1500,9 @@ impl Graph {
     }
 
     pub fn remove_node(&mut self, id: NodeId, audio: &AudioHandle) {
-        let bus = match self.node(id).map(|n| &n.kind) {
+        let second = match self.node(id).map(|n| &n.kind) {
             Some(NodeKind::Mixer(m)) => Some(m.bus),
+            Some(NodeKind::Module(m)) => m.second,
             _ => None,
         };
         if let Some(i) = self.nodes.iter().position(|n| n.id == id)
@@ -1510,8 +1530,8 @@ impl Graph {
         }
         self.sync(audio);
         audio.send(Command::RemoveNode(id));
-        if let Some(bus) = bus {
-            audio.send(Command::RemoveNode(bus));
+        if let Some(second) = second {
+            audio.send(Command::RemoveNode(second));
         }
     }
 
@@ -1990,8 +2010,30 @@ impl Graph {
         self.sync(audio);
     }
 
-    /// Would a cable from `from` to `to` close a loop? Mixers count as two
-    /// stages (see `dsp::Mixer`): a send may go through effects and come
+    /// Does cable `c` bring back to a MIDI I/O node what it sent out on the
+    /// board (a device playing itself through an arpeggiator)? Allowed, as
+    /// its halves are apart, but a loop to whoever walks the cables.
+    pub fn midi_return(&self, c: &Cable) -> bool {
+        let halves = matches!(self.node(c.to.node).map(|n| &n.kind),
+            Some(NodeKind::Module(m)) if m.second.is_some());
+        if !halves {
+            return false;
+        }
+        let mut stack = vec![c.to.node];
+        let mut seen = HashSet::new();
+        while let Some(n) = stack.pop() {
+            if n == c.from.node {
+                return true;
+            }
+            if seen.insert(n) {
+                stack.extend(self.cables.iter().filter(|k| k.from.node == n).map(|k| k.to.node));
+            }
+        }
+        false
+    }
+
+    /// Would a cable from `from` to `to` close a loop? Mixers and MIDI I/O
+    /// count as two stages (see `dsp::Mixer`): a send may go through effects and come
     /// back on the same mixer's returns.
     pub fn would_loop(&self, from: PortRef, to: PortRef) -> bool {
         let (a, _) = self.engine_src(from);
@@ -2017,6 +2059,7 @@ impl Graph {
             {
                 (m.bus, dsp::BUS_RETURN_IN + p.port - RETURN_PORT)
             }
+            Some(NodeKind::Module(m)) if is_midi(p.port) => (m.second.unwrap_or(p.node), p.port),
             _ => (p.node, p.port),
         }
     }
@@ -2142,6 +2185,16 @@ impl Graph {
                 continue;
             }
             entries.push(entry);
+            if let NodeKind::Module(ModuleNode { second: Some(id), .. }) = n.kind {
+                entries.push(TopoEntry {
+                    id,
+                    inputs: [None; MAX_INPUTS],
+                    midi_input: None,
+                    sink: false,
+                    hw: Vec::new(),
+                    heard: listened,
+                });
+            }
         }
         let place: HashMap<NodeId, usize> =
             entries.iter().enumerate().map(|(i, e)| (e.id, i)).collect();

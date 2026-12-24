@@ -7,7 +7,7 @@
 //! The vocabulary every node shares (atomics, specs, tapers, units and how
 //! values read) comes from the node SDK, `audioboard_node::param`.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 pub use audioboard_node::param::{
     AtomicF32, DIVISIONS, FADER_UNITY, NOTE_NAMES, NOTE_VALUES, ParamSpec, SYNC_DIVISIONS, Taper,
@@ -545,6 +545,9 @@ pub struct EngineShared {
     pub limiting: AtomicF32,
     /// The board's output level (linear), before the limiter.
     pub output: AtomicF32,
+    /// When the first frame of the pass being rendered is heard
+    /// (`sync::now_ns` time), for the MIDI sent out.
+    pub pass_at: AtomicU64,
     pub scope: Scope,
     /// Where the output goes while the board is being recorded.
     pub tap: super::record::Tap,
@@ -606,6 +609,7 @@ impl EngineShared {
             frames: AtomicU32::new(0),
             limiting: AtomicF32::new(0.0),
             output: AtomicF32::new(1.0),
+            pass_at: AtomicU64::new(0),
             scope: Scope::new(),
             tap: super::record::Tap::new(),
             input: super::input::Capture::new(),

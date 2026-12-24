@@ -414,7 +414,8 @@ fn arrange_blocks(graph: &Graph, blocks: &[Block], pos: &mut HashMap<NodeId, Pos
         .iter()
         // An FX return closes a loop through its mixer (send → effect →
         // return): left out, the effect sits after the mixer, not around it.
-        .filter(|c| !is_mixer_return(graph, c.to))
+        // A device played by itself through MIDI I/O, the same.
+        .filter(|c| !is_mixer_return(graph, c.to) && !graph.midi_return(c))
         .filter_map(|c| {
             let &(from, from_dy) = owner.get(&(c.from, true))?;
             let &(to, to_dy) = owner.get(&(c.to, false))?;

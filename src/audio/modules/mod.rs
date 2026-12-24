@@ -24,6 +24,7 @@ pub mod magma;
 pub mod metronome;
 pub mod midi_cc;
 pub mod midi_in;
+pub mod midi_io;
 pub mod midi_note;
 pub mod midicer;
 pub mod nullpunkt;
@@ -88,6 +89,7 @@ pub enum ModuleKind {
     Sequencer,
     Arpeggiator,
     MidiIn,
+    MidiIo,
     Midicer,
     Automa,
     Colloid,
@@ -104,7 +106,7 @@ pub enum ModuleKind {
 }
 
 impl ModuleKind {
-    pub const ALL: [ModuleKind; 38] = [
+    pub const ALL: [ModuleKind; 39] = [
         ModuleKind::Drone,
         ModuleKind::Aether,
         ModuleKind::Larsen,
@@ -132,6 +134,7 @@ impl ModuleKind {
         ModuleKind::Sequencer,
         ModuleKind::Arpeggiator,
         ModuleKind::MidiIn,
+        ModuleKind::MidiIo,
         ModuleKind::Midicer,
         ModuleKind::Automa,
         ModuleKind::Colloid,
@@ -174,6 +177,7 @@ impl ModuleKind {
             ModuleKind::Sequencer => &sequencer::DEF,
             ModuleKind::Arpeggiator => &arpeggiator::DEF,
             ModuleKind::MidiIn => &midi_in::DEF,
+            ModuleKind::MidiIo => &midi_io::DEF,
             ModuleKind::Midicer => &midicer::DEF,
             ModuleKind::Automa => &automa::DEF,
             ModuleKind::Colloid => &colloid::DEF,
@@ -245,6 +249,8 @@ impl ModuleKind {
             ModuleKind::Sequencer => Box::new(sequencer::Sequencer::new(params)),
             ModuleKind::Arpeggiator => Box::new(arpeggiator::Arpeggiator::new(params, midi)),
             ModuleKind::MidiIn => Box::new(midi_in::MidiIn::new(params, midi)),
+            // Its other half is a node of its own (see `Self::second`).
+            ModuleKind::MidiIo => Box::new(midi_io::In::new(params, midi)),
             ModuleKind::Midicer => Box::new(midicer::Midicer::new(params, midi)),
             ModuleKind::Automa => Box::new(automa::Automa::new(params)),
             ModuleKind::Colloid => {
@@ -268,6 +274,16 @@ impl ModuleKind {
     }
 }
 
+impl ModuleKind {
+    /// The processor of a module's second engine node, for those that are
+    /// two (MIDI I/O: the half that takes the MIDI input and sends it out).
+    pub fn second(self, params: Arc<ModuleParams>, audio: &AudioHandle) -> Option<Box<dyn Processor>> {
+        (self == ModuleKind::MidiIo).then(|| {
+            Box::new(midi_io::Out::new(params, audio.shared.clone(), audio.midi_out.clone())) as _
+        })
+    }
+}
+
 /// Settings shared lock-free between the UI and a module's processor: the
 /// node SDK's `Params` (knobs, mode, switch, data, meter, display values),
 /// tagged with the module's kind, and the sample it holds, if any (Splitter).
@@ -279,6 +295,8 @@ pub struct ModuleParams {
     pub sample: crate::audio::sample::SampleSlot,
     /// The tracks the module plays (Stems; empty for the others).
     pub lanes: crate::audio::sample::Slot<stems::Lanes>,
+    /// The MIDI ports it uses (MIDI I/O).
+    pub ports: crate::audio::midi_ports::Choice,
 }
 
 impl ModuleParams {
@@ -288,6 +306,7 @@ impl ModuleParams {
             params: audioboard_node::Params::new(kind.def()),
             sample: Default::default(),
             lanes: Default::default(),
+            ports: Default::default(),
         }
     }
 
@@ -300,6 +319,9 @@ impl ModuleParams {
         }
         if let Some(l) = self.lanes.get() {
             p.lanes.set(Some(l));
+        }
+        for side in 0..2 {
+            p.ports.set(side, &self.ports.name(side));
         }
         p
     }

@@ -254,6 +254,9 @@ enum KindData {
         /// tracks), in order.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tracks: Vec<String>,
+        /// The MIDI input and output it uses, by name (MIDI I/O).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ports: Vec<String>,
     },
     /// A plugin: where it lives (a VST3 bundle, or an Audio Unit's
     /// pseudo-path) and its complete state.
@@ -473,6 +476,11 @@ fn node_data(
                 }),
                 sample: p.sample.get().map(|s| s.saved()),
                 tracks: crate::audio::modules::stems::paths(p),
+                ports: if p.kind == ModuleKind::MidiIo {
+                    (0..2).map(|side| p.ports.name(side)).collect()
+                } else {
+                    Vec::new()
+                },
             }
         }
     };
@@ -732,6 +740,7 @@ fn instantiate(
                 data: extra,
                 sample,
                 tracks,
+                ports,
                 ..
             } => {
                 // Frakture was first called Fractal.
@@ -760,6 +769,9 @@ fn instantiate(
                     .and_then(crate::audio::sample::Sample::from_saved)
                 {
                     p.sample.set(Some(Arc::new(s)));
+                }
+                for (side, name) in ports.iter().take(2).enumerate() {
+                    p.ports.set(side, name);
                 }
                 let p = Arc::new(p);
                 if !tracks.is_empty() {

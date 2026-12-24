@@ -515,7 +515,7 @@ pub fn output_names() -> Vec<String> {
 }
 
 /// Asks the scheduler for prompt wake-ups: ticks are due every few ms.
-fn timing_thread() {
+pub(super) fn timing_thread() {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {

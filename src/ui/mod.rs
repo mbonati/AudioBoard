@@ -19,6 +19,7 @@ pub mod layout;
 pub mod looper;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod midi_io;
 pub mod mixer;
 pub mod magma;
 pub mod modules;

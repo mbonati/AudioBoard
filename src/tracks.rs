@@ -770,7 +770,7 @@ pub fn insert_midi(g: &mut Graph, instrument: NodeId, id: NodeId, audio: &AudioH
     if !inst.midi_in() || !n.midi_out() || instrument == id {
         return false;
     }
-    let takes = n.midi_in();
+    let takes = n.midi_through();
     let target = PortRef {
         node: instrument,
         port: MIDI_PORT,
@@ -819,7 +819,8 @@ pub fn remove(g: &mut Graph, id: NodeId, audio: &AudioHandle) {
     let up = inline(n)
         .then(|| g.cables.iter().find(|c| c.to == main).map(|c| c.from))
         .flatten();
-    let up_midi = (n.midi_in() && n.midi_out())
+    let up_midi = n
+        .midi_through()
         .then(|| g.cables.iter().find(|c| c.to == midi).map(|c| c.from))
         .flatten();
     let outs: Vec<PortRef> = g

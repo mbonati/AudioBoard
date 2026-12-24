@@ -38,7 +38,7 @@
 <main id="main">
 <section class="page-hero">
   <div class="wrap">
-    <span class="label">Catalogue · 41 built-in nodes + plugins</span>
+    <span class="label">Catalogue · 42 built-in nodes + plugins</span>
     <h1>Every node, <span class="outline" style="--accent: var(--teal)">on the board.</span></h1>
     <p class="lead">Sources make sound, textures and effects shape it, MIDI nodes play and move it, mixers bring it home, and Iris turns it into pictures. Every cable is stereo; mono sources write the same signal to both sides. Click a node for its full description; every picture is its real panel, rendered from the app while the board plays.</p>
   </div>
@@ -228,6 +228,7 @@
           <li><b>MIDI.</b> General MIDI drum notes play the instruments; the rhythm goes out on channel 10.</li>
           <li><b>Three detail levels.</b> MACHINE (the keys and main knobs, step lights), MIXER (a strip per instrument) and EDITOR (eight patterns of up to 32 steps, and a sound panel per instrument).</li>
           <li><b>Waveforms.</b> WAVE morphs from sine to square (noise becomes a metallic cluster), BEND sweeps the pitch, DRIVE saturates, with a picture of the whole hit.</li>
+          <li><b>Library.</b> PATTERNS ▾ saves a pattern by name and loads it back, next to the twenty rhythms; SETS ▾ saves the sound of all fifteen instruments, next to five built-in sets (1966, Tight, Deep, Metal, Crunch). Rename or delete the saved ones; they are kept in the app's preset folder, so every project has them.</li>
         </ul>
         <p>The preset rhythms are new patterns written in each style, not decoded from the original's diode matrix.</p>
       </div>
@@ -694,6 +695,20 @@
         <ul>
           <li><b>CHANNEL</b> filters one channel; <b>TRANSPOSE</b> shifts the notes. Controllers and pitch bend pass through unchanged.</li>
           <li>It passes on a MIDI clock and transport, whatever its channel.</li>
+        </ul>
+      </div>
+    </article>
+
+    <article class="card" id="node-midi-io" tabindex="0" role="button" data-group="sequences" data-group-label="MIDI sequences" data-name="MIDI I/O" data-shots="assets/shots/midi-io.png" data-keys="external hardware synth device output input channel send panic" style="--accent: var(--rose)">
+      <div class="thumb"><img src="assets/shots/midi-io.png" width="1056" height="544" loading="lazy" alt="MIDI I/O panel"></div>
+      <div class="meta"><div class="row"><h3>MIDI I/O</h3><span class="label">External device</span></div>
+        <p>A hardware synth, a drum machine or another program on the board: sequences go out to it, what it plays comes in.</p></div>
+      <div class="more">
+        <ul>
+          <li><b>OUT</b> sends what its MIDI cable brings to the output you choose, on the channels it was played on or on every channel you light up, in time with the board's sound.</li>
+          <li><b>IN</b> puts one MIDI input, or all of them, on a cable, from every channel or only those picked.</li>
+          <li>The two sides are independent: a synth's keyboard can play an arpeggiator that plays the same synth back.</li>
+          <li><b>TRANSPOSE</b> on each side; <b>PANIC</b> ends every note on the device. Unplugging, deleting the node or quitting never leaves one hanging.</li>
         </ul>
       </div>
     </article>

@@ -17,7 +17,7 @@ use crate::audio::modules::{
     ModuleDef, ModuleKind, ModuleParams, aether, arpeggiator, audio_in, automa, cinder, colloid, delay,
     drone, equalizer, filter, fjord, frakture, granular, iris, larsen, looper, magma, metronome,
     midi_cc,
-    midi_in, midi_note, midicer, nullpunkt, orrery, pingpong, pops, prism, random, resonator,
+    midi_in, midi_io, midi_note, midicer, nullpunkt, orrery, pingpong, pops, prism, random, resonator,
     quartz, reverb, sequencer, sibyl, splitter, steps, stems, stormo, tape, vesper,
 };
 use crate::audio::params::{
@@ -87,6 +87,9 @@ pub fn size(def: &ModuleDef) -> Vec2 {
     }
     if std::ptr::eq(def, &looper::DEF) {
         return super::looper::SIZE;
+    }
+    if std::ptr::eq(def, &midi_io::DEF) {
+        return super::midi_io::SIZE;
     }
     if std::ptr::eq(def, &automa::DEF) {
         return super::automa::SIZE;
@@ -207,6 +210,10 @@ pub fn draw(
     }
     if kind == ModuleKind::Looper {
         super::looper::draw(v, id, accent, m, midi);
+        return MapButton::default();
+    }
+    if kind == ModuleKind::MidiIo {
+        super::midi_io::draw(v, id, accent, m, midi);
         return MapButton::default();
     }
     if kind == ModuleKind::Larsen {
@@ -486,6 +493,7 @@ pub fn draw(
         | ModuleKind::Colloid
         | ModuleKind::Orrery
         | ModuleKind::Looper
+        | ModuleKind::MidiIo
         | ModuleKind::Iris
         | ModuleKind::Sibyl
         | ModuleKind::Quartz
@@ -820,6 +828,7 @@ fn readout(kind: ModuleKind, p: &ModuleParams, tempo: f32) -> (String, String) {
         ModuleKind::Larsen => super::larsen::readout(p),
         ModuleKind::Vesper => super::vesper::readout(p),
         ModuleKind::Looper => super::looper::readout(p),
+        ModuleKind::MidiIo => super::midi_io::readout(p),
         ModuleKind::Iris => super::iris::readout(p),
         ModuleKind::Sibyl => super::sibyl::readout(p),
         ModuleKind::Quartz => super::quartz::readout(p),

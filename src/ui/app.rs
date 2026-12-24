@@ -182,6 +182,10 @@ pub struct AudioBoardApp {
     window_title: String,
     midi: MidiInputs,
     midi_scanned: f64,
+    /// The outputs the MIDI I/O nodes ask for, as last opened.
+    midi_outputs: Vec<(u8, String)>,
+    /// There were MIDI I/O nodes at the last look.
+    midi_io_seen: bool,
     /// Sends the board's clock to the MIDI outputs chosen in Settings → Sync.
     clock_out: ClockOut,
     /// MIDI messages seen so far, and when the count last moved.
@@ -524,6 +528,8 @@ impl AudioBoardApp {
             midi,
             clock_out,
             midi_scanned: f64::NEG_INFINITY,
+            midi_outputs: Vec::new(),
+            midi_io_seen: false,
             midi_events: (0, f64::NEG_INFINITY),
             tempo: TempoControl::default(),
             settings,
@@ -1071,7 +1077,9 @@ impl AudioBoardApp {
     /// Keeps MIDI devices connected (they can come and go) and applies MIDI
     /// to mapped controls and to MIDI learn.
     fn poll_midi(&mut self, ui: &Ui, now: f64) {
-        if now - self.midi_scanned > 3.0 {
+        let scan = now - self.midi_scanned > 3.0;
+        self.open_midi_outputs(scan);
+        if scan {
             self.midi_scanned = now;
             let ctx = ui.ctx().clone();
             self.midi.rescan(&self.audio.midi, &self.shared, move || {
@@ -1082,6 +1090,40 @@ impl AudioBoardApp {
         let events = self.audio.midi.events();
         if events != self.midi_events.0 {
             self.midi_events = (events, now);
+        }
+    }
+
+    /// Opens the outputs the MIDI I/O nodes send to, those present, and
+    /// lets the others go. `scan`: look again at what is plugged in.
+    fn open_midi_outputs(&mut self, scan: bool) {
+        use crate::audio::midi_ports::{self, OUTPUT};
+        let nodes: Vec<_> = self
+            .graph
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Module(m) if m.params.kind == ModuleKind::MidiIo => Some(&m.params.ports),
+                _ => None,
+            })
+            .collect();
+        let mut outputs = midi_ports::system().outputs;
+        let first = !nodes.is_empty() && !self.midi_io_seen;
+        self.midi_io_seen = !nodes.is_empty();
+        if first || (scan && !nodes.is_empty()) {
+            outputs = crate::audio::sync::output_names();
+            midi_ports::set_outputs(outputs.clone());
+        }
+        let mut wanted: Vec<(u8, String)> = nodes
+            .iter()
+            .map(|c| (c.id(OUTPUT), c.name(OUTPUT)))
+            .filter(|(id, name)| *id != midi_ports::NONE && outputs.contains(name))
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        // At each scan too: one that failed to open is tried again.
+        if wanted != self.midi_outputs || (scan && !wanted.is_empty()) {
+            self.audio.midi_out.open(wanted.clone());
+            self.midi_outputs = wanted;
         }
     }
 
@@ -1965,6 +2007,11 @@ impl AudioBoardApp {
 const AMBIENT_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 
 impl eframe::App for AudioBoardApp {
+    /// External devices must not be left with notes sounding.
+    fn on_exit(&mut self) {
+        self.audio.midi_out.shut_down();
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let (dt, now) = ui.input(|i| (i.stable_dt.min(0.1), i.time));
         self.resources.frame(frame.info().cpu_usage);

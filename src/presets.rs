@@ -102,6 +102,25 @@ pub fn save_file(path: &Path, presets: &[ModulePreset]) -> Result<(), String> {
     std::fs::write(path, json).map_err(|e| e.to_string())
 }
 
+/// Renames preset `k`, refused if the name is empty or another preset has
+/// it.
+pub fn rename(presets: &mut [ModulePreset], k: usize, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("the name is empty".to_owned());
+    }
+    if presets
+        .iter()
+        .enumerate()
+        .any(|(i, p)| i != k && p.name == name)
+    {
+        return Err(format!("“{name}” is taken"));
+    }
+    let preset = presets.get_mut(k).ok_or("no such preset")?;
+    preset.name = name.to_owned();
+    Ok(())
+}
+
 /// Adds `preset`, replacing one of the same name.
 pub fn store(presets: &mut Vec<ModulePreset>, preset: ModulePreset) {
     match presets.iter_mut().find(|p| p.name == preset.name) {

@@ -232,6 +232,14 @@ makes the quijada.
   out as notes on the MIDI output (channel 10), so it can drive another drum machine or a plugin.
 - **User patterns.** Eight patterns, P1–P8, of up to 32 steps of sixteenths or triplets. Seven start as
   copies of presets and the eighth is empty. Choose **USER** to play them.
+- **Library.** Patterns and sound sets you save by name are kept in the app's preset folder
+  (`presets/Pops 66 patterns.json` and `presets/Pops 66 sets.json`), so every project has them. In the
+  EDITOR, **PATTERNS ▾** saves the pattern being edited, or loads into it what is playing, one of the twenty
+  rhythms or a saved pattern. **SETS ▾** (in the sound panel) saves the sound of all fifteen instruments:
+  every knob of each, levels and pans included. It loads a saved set or a built-in one: **1966** (the
+  original sound), **Tight**, **Deep**, **Metal** and **Crunch**. In both menus, ✎ renames a saved entry and ×
+  deletes it; saving under a name that exists replaces it. Neither touches the tempo, volume, mutes or the
+  other patterns.
 
 The panel has three detail levels, chosen with its switch:
 
@@ -240,10 +248,11 @@ The panel has three detail levels, chosen with its switch:
   the step lights.
 - **MIXER**: adds one strip per instrument: a pad that flashes on each hit (click it to hear the
   instrument), LEVEL, PAN and mute.
-- **EDITOR**: adds the pattern editor. Set the length, 16ths or triplets, **COPY FROM…** a preset or another
-  pattern, and **CLEAR**. Click a step in the grid to toggle it, or drag to paint. A sound panel sets the
-  selected instrument's TUNE, ATTACK, DECAY and its own extras: resonance, tick and high-pass for the
-  snares; second partial for the conga and cowbell; rate and density for the guiro and quijada.
+- **EDITOR**: adds the pattern editor. Set the length, 16ths or triplets, **PATTERNS ▾** to save the pattern
+  or load a preset or saved one into it, and **CLEAR**. Click a step in the grid to toggle it, or drag to
+  paint. A sound panel sets the selected instrument's TUNE, ATTACK, DECAY and its own extras: resonance, tick
+  and high-pass for the snares; second partial for the conga and cowbell; rate and density for the guiro and
+  quijada. Its **SETS ▾** saves or loads the sound of all fifteen instruments.
 
 **Waveforms.** Three more knobs in the sound panel reshape each instrument's waveform:
 
@@ -1158,11 +1167,12 @@ many bindings the project has.
 - **Saving**: bindings are saved in the project file (by node and control name). Deleting a node drops its
   bindings.
 
-### MIDI sequences: Step Sequencer, MIDIcer, Automa, Colloid, Orrery, MIDI Looper, Arpeggiator, MIDI In
+### MIDI sequences: Step Sequencer, MIDIcer, Automa, Colloid, Orrery, MIDI Looper, Arpeggiator, MIDI In, MIDI I/O
 
 Besides audio cables there are **MIDI cables**: square ports (audio ports are round) and dashed cables.
 A MIDI cable only joins a MIDI output to a MIDI input. Plugins that accept MIDI (VST3 or Audio Unit
-instruments), the Arpeggiator, MIDIcer, Colloid, Orrery, the MIDI Looper and MIDI Note have a MIDI input.
+instruments), the Arpeggiator, MIDIcer, Colloid, Orrery, the MIDI Looper, MIDI Note and MIDI I/O have a MIDI
+input.
 
 **Start / Stop** (toolbar, or Space) drive the transport, not the audio: Stop ends the sound's generation
 but lets it die away. Sequencers, arpeggiators, MIDIcer, Automa, Colloid and Orrery stop and end the notes they were holding (VST
@@ -1452,10 +1462,29 @@ anything else with a MIDI input.
 **MIDI In**: the MIDI keyboard on a cable, to send it into an arpeggiator or a plugin; CHANNEL filters one
 channel, TRANSPOSE shifts the notes (controllers and pitch bend pass through unchanged).
 
+**MIDI I/O**: an external MIDI device (a synth, a drum machine, another program through the IAC bus) on the
+board, both ways. The two halves are independent; use one or both.
+- **OUT ▸ DEVICE** (left, with the MIDI input): whatever a MIDI cable brings, from any generator, goes to the
+  MIDI output chosen. **AS PLAYED** keeps each message's channel; click channels 1–16 to send everything on
+  those instead (several at once layer the parts of a multitimbral synth). Notes, controllers, program
+  changes, pressure and pitch bend go out; the clock and transport don't (Settings → Sync sends them). Notes
+  leave at the moment the board's own sound is heard, whatever the audio buffer.
+- **DEVICE ▸ IN** (right, with the MIDI output): what the MIDI input chosen, or **All inputs**, sends comes out
+  on the cable, from **ALL** channels or only those lit. The clock and transport always pass.
+- **TRANSPOSE** shifts the notes of each half. The channels light up as messages pass, and the last message
+  is spelled out under the device.
+- No notes hang: a note-off always goes where its note went, and unplugging the cable, choosing another
+  device, deleting the node or quitting ends what is sounding. **PANIC** ends everything on the device.
+- The devices are saved in the project by name. One that isn't plugged in shows as *not connected* and is
+  picked up when it comes back.
+- Instruments with no MIDI cable still play from every MIDI input, whatever this node listens to.
+
 Examples:
 - *Step Sequencer → VST instrument*: the plugin plays the sequence (leave **KEYBOARD** on to play over it
   from the keyboard too);
 - *MIDI In → Arpeggiator → VST instrument*: arpeggios from what you play;
+- *Step Sequencer → MIDI I/O*: the sequence plays a hardware synth;
+- *MIDI I/O → Arpeggiator → the same MIDI I/O*: a synth's own keyboard, arpeggiated back into it;
 - *Automa → VST instrument*: generative lines in key (with **PAD**, the chords as well);
 - *Colloid → VST instrument*: handpan melodies from the atoms (with a Sustain lane from PEDAL for a piano);
 - *MIDI In → Colloid → VST instrument*: play chords on the keyboard, and the atoms play them;
@@ -2321,7 +2350,7 @@ src/
 │   │               groups or output pairs) and the bus stage (returns, groups, master), two engine
 │   │               nodes so that send → effect → return on one mixer is not a loop
 │   ├── modules/    audio_in, drone, random, granular, resonator, filter, equalizer (after Waves F6), delay, pingpong,
-│   │               reverb, midi_cc, midi_note, sequencer, arpeggiator, midi_in, midicer (after Vermona's
+│   │               reverb, midi_cc, midi_note, sequencer, arpeggiator, midi_in, midi_io, midicer (after Vermona's
 │   │               meloDICER), iris (passes IN through, hands the panel the sound it listens to, the MIDI it
 │   │               receives and the transport; the layers', modulators' and matrix's settings)
 │   │   ├── magma.rs    Magma (after FabFilter Volcano 3): parameters, routing, oversampling, slots
@@ -2400,6 +2429,7 @@ src/
 │   ├── node_plugin_tests.rs SDK nodes through the ABI, patches, projects, refusals; the example dylib
 │   ├── midi.rs     MIDI inputs (midir) and shared state read by the MIDI nodes (clock and transport too),
 │   │               activity per input, the clock source's follower
+│   ├── midi_ports.rs  The ports MIDI I/O nodes use (by name and number), and the thread that sends MIDI out on time
 │   ├── sync.rs     MIDI sync: timing an external clock (least-squares tempo, transport, song position),
 │   │               steering the engine's beat onto it, the clock-out thread
 │   ├── cue.rs      the song's changes on the audio thread: a scene's settings written on their beat (the
@@ -2478,7 +2508,9 @@ src/
 │   ├── recent.rs   Open Recent: the list of recent projects and its submenu
 │   ├── board.rs    background presets and image, stickers on the canvas (drawing, moving, handles, menu,
 │   │               dropped files, textures), the built-in designs, the Stickers and Background submenus
-│   ├── pops.rs     the Pops 66 panel: MACHINE, MIXER and EDITOR detail levels (the node resizes), waveform preview
+│   ├── pops.rs     the Pops 66 panel: MACHINE, MIXER and EDITOR detail levels (the node resizes), waveform preview,
+│   │               the PATTERNS ▾ and SETS ▾ menus
+│   ├── pops/       library (saved patterns and sound sets, the built-in sets)
 │   ├── stems.rs    the Stems panel: transport, ruler, slices, track headers and lanes, SPLIT, the track menu
 │   ├── stems_split.rs the SPLIT window: stems, quality, normalize, files; the steps' progress; the result
 │   ├── splitter.rs the Splitter panel: LOAD, CUT, VIEW, DICE; the display (the source, its slices, playheads
@@ -2679,6 +2711,10 @@ Downloads for each version are on the [Releases page](https://github.com/mbonati
 - **MIDIcer in a key.** KEY and SCALE draw its melody from a scale (major, minor, the modes, pentatonics,
   blues, whole tone) or a chord (triads, sevenths, sus, add9, m9) in any key; DICE % gives its notes random
   probabilities, so not every note is equally likely.
+- **Pops 66 saves your patterns and sound sets.** **PATTERNS ▾** saves the pattern being edited by name and
+  loads it back into any of P1–P8, next to the twenty rhythms; **SETS ▾** does the same for the sound of all
+  fifteen instruments, next to five built-in sets (1966, Tight, Deep, Metal, Crunch). Saved ones can be
+  renamed and deleted, and are kept in the app's preset folder, so every project has them.
 
 **Board**
 
